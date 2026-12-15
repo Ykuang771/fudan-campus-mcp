@@ -104,7 +104,7 @@
 | :--- | :--- | :---: | :--- |
 | `fudan_classroom_availability` | `day`, `building`, `room`, `start_period`/`end_period` 或 `start_time`/`end_time` | 只读 | 复旦内网「在线课表」，列出无排课、已排课及状态未知教室 |
 | `fudan_library_seats` | `day`, `area_id`, `library_name`, `start_time`, `end_time`, `limit` | 只读 | 图书馆空间预约系统，支持分步查馆区、时段与空座 |
-| `fudan_library_book_seat` | `day`, `area_id`, `start_time`, `end_time`, `seat`, `confirm` | **写入** | 提交图书馆普通座位预约；必须传 `confirm=true` 才真实提交 |
+| `fudan_library_book_seat` | `day`, `area_id`, `start_time`, `end_time`, `seat`, `confirm` | **写入** | 提交图书馆普通座位预约；必须传 `confirm=true` 才真实提交；预约成功后只读核对本次订单一次，匹配到时通过 `appointment.status` 返回学校原文（如「使用中」「待签到」），查不到则提示签到状态未确认，不重复提交 |
 | `fudan_canteen_crowd` | `campus`（`邯郸`/`枫林`/`江湾`/`张江`） | 只读 | 复旦「食堂情况」实时就餐人数、容量与占用比例 |
 
 ### 4. 校园一卡通（`ecard` 模块 · 2 项）

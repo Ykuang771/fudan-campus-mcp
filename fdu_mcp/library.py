@@ -5,7 +5,7 @@ import re
 import stat
 import tempfile
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode
@@ -26,6 +26,7 @@ LOGIN_ATTEMPT = "library-login.pending"
 LIST_PATH = "/reserve/index/list"
 DATE_PATH = "/api/Seat/date"
 SEAT_PATH = "/api/Seat/seat"
+MY_SEAT_PATH = "/api/Member/seat"
 
 
 class Area(BaseModel):
@@ -41,6 +42,19 @@ class Slot(BaseModel):
     bookable: bool
 
 
+class Appointment(BaseModel):
+    id: str
+    location: str
+    seat: str
+    day: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    status: str
+    status_code: str | None = None
+    can_cancel: bool = False
+    created_at: str | None = None
+
+
 class Result(BaseModel):
     status: Status | Literal["unavailable", "rejected", "booking_unknown"]
     message: str
@@ -53,6 +67,7 @@ class Result(BaseModel):
     available_seats: list[str] | None = None
     available_count: int | None = None
     booked_seat: str | None = None
+    appointment: Appointment | None = None
 
 
 def structure_error() -> SourceError:
@@ -293,6 +308,51 @@ async def submit(page, request, slot: Slot) -> Result:
     return Result(status="booking_unknown", message="未能确认提交结果。请先在学校系统查看当前预约，避免重复提交。")
 
 
+def receipt_appointment(data, area: Area, request: live.LibraryQuery, submitted_at: datetime) -> Appointment | None:
+    """Return a recent, unambiguous school order matching this specific submission."""
+    rows = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return None
+    matches = []
+    end = datetime.fromisoformat(f"{request.day}T{request.end_time}")
+    displayed_end = (end - timedelta(seconds=1)).strftime("%H:%M:%S")
+    expected_end = {request.end_time, f"{request.end_time}:00", displayed_end, displayed_end[:5]}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ident = str(row.get("id", "")).strip()
+        seat = optional_label(row, "name", "seatName", "seat_name") or ""
+        location = optional_label(row, "nameMerge", "ennameMerge", "areaName", "area_name") or ""
+        day = optional_label(row, "day")
+        start = optional_label(row, "start")
+        finish = optional_label(row, "end")
+        created = optional_label(row, "createTime")
+        label = optional_label(row, "statusName", "enStatusName")
+        if (not re.fullmatch(r"[0-9]{1,20}", ident) or seat != request.seat
+                or not area.room or not location.endswith(area.room)
+                or (area.library and not location.startswith(area.library))
+                or day not in {request.day, request.day[5:]}
+                or not start or start[:5] != request.start_time
+                or finish not in expected_end
+                or not label or not created):
+            continue
+        try:
+            created_at = datetime.fromisoformat(created)
+        except ValueError:
+            continue
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=TZ)
+        if (created_at.astimezone(TZ).date().isoformat() != request.day
+                or created_at < submitted_at - timedelta(seconds=2)):
+            continue
+        matches.append(Appointment(
+            id=ident, location=location, seat=seat, day=request.day,
+            start_time=start[:5], end_time=finish[:5], status=label,
+            status_code=str(row.get("status", "")).strip() or None, created_at=created,
+        ))
+    return matches[0] if len(matches) == 1 else None
+
+
 async def lookup(client, token, request, *, page=None) -> Result:
     all_areas = await list_areas(client, token, request.day)
     if request.area_id is None:
@@ -329,7 +389,22 @@ async def lookup(client, token, request, *, page=None) -> Result:
                       available_count=len(seats), available_seats=seats[:request.limit], **details)
     if request.seat not in seats:
         return Result(status="unavailable", message="该座位已不在学校可选列表中。", **details)
+    submitted_at = datetime.now(TZ)
     result = await submit(page, request, slot)
+    if result.status == "ok":
+        receipt = None
+        try:
+            async with asyncio.timeout(3):
+                data = await read_api(client, token, MY_SEAT_PATH, {"page": 1, "limit": 10})
+                receipt = receipt_appointment(data, area, request, submitted_at)
+        except (SourceError, httpx.HTTPError, OSError, TimeoutError, ValueError):
+            # The school already accepted the booking. Never retry the write.
+            pass
+        details["appointment"] = receipt
+        details["message"] = (
+            f"{result.message}订单状态：{receipt.status}。"
+            if receipt else f"{result.message}签到状态未确认，请在学校系统查看。"
+        )
     return result.model_copy(update=details)
 
 
