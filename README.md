@@ -21,6 +21,11 @@
 
 ---
 
+## 维护与版本
+
+- [更新日志](CHANGELOG.md)记录已发布的改动和验证范围。[发布与同步流程](docs/maintenance.md)说明如何用同一提交更新开发目录和服务器、验证和回滚。
+- 本仓库 `main` 是公开版。自托管实例可能有额外模块或开关；公开版未提供的功能不应视为已经随本仓库发布。
+
 ## 💬 你可以这样问你的 Agent
 
 接入后，无论是在 **ChatGPT / Dot** 中通过 `@Fudan-campus` 随时随地调用（部署在常驻服务器时电脑关机也可用），还是在 **Claude / Codex / Cursor** 等本地客户端里，都可以直接用自然语言提问：
@@ -55,7 +60,7 @@
 
 ## ✨ 功能概览与工具清单
 
-服务端共提供 **24 项工具**，划分为 `academic`、`campus`、`ecard`、`mail` 四个模块，支持按需加载和只读隔离。
+服务端共提供 **25 项工具**，划分为 `academic`、`campus`、`ecard`、`mail` 四个模块，支持按需加载和只读隔离。
 
 | 模块 | 工具数 | 核心能力 | 登录 / 前提 | 默认读写属性 |
 | :--- | :---: | :--- | :--- | :--- |
@@ -65,7 +70,7 @@
 | **`mail`** | 3 | 学生云邮箱按日期/关键词检索、按 UID 读正文、发送纯文本邮件 | 需配置 `@m.fudan.edu.cn` 客户端专用密码 | 2 只读 + 1 写入（发信需二次确认） |
 
 <details>
-<summary><strong>点击展开全部 24 项工具明细（含参数与数据源说明）</strong></summary>
+<summary><strong>点击展开全部 25 项工具明细（含参数与数据源说明）</strong></summary>
 
 ### 1. 教务与日程（`academic` 模块 · 10 项）
 
@@ -102,11 +107,12 @@
 | `fudan_library_book_seat` | `day`, `area_id`, `start_time`, `end_time`, `seat`, `confirm` | **写入** | 提交图书馆普通座位预约；必须传 `confirm=true` 才真实提交 |
 | `fudan_canteen_crowd` | `campus`（`邯郸`/`枫林`/`江湾`/`张江`） | 只读 | 复旦「食堂情况」实时就餐人数、容量与占用比例 |
 
-### 4. 校园一卡通（`ecard` 模块 · 1 项）
+### 4. 校园一卡通（`ecard` 模块 · 2 项）
 
 | 工具名 | 核心参数 | 属性 | 数据源与说明 |
 | :--- | :--- | :---: | :--- |
 | `fudan_ecard_transactions` | `start_day`, `end_day`, `page`（默认 1）, `pages`（默认 3，上限 10） | 只读 | 复旦校园一卡通「消费查询」，返回北京时间、交易类型、商户、人民币金额与收支方向；默认查近 30 个自然日，支持 `next_page` 续查（详见 [deploy/ecard.md](deploy/ecard.md)） |
+| `fudan_ecard_summary` | `start_day`, `end_day`, `group_by`, `top_merchants` | 只读 | 按日或按月汇总校园卡流水，默认近 90 天；`partial` 表示分页不完整。 |
 
 ### 5. 学生云邮箱（`mail` 模块 · 3 项）
 
@@ -138,7 +144,7 @@
 ### 第 2 步：克隆项目并同步依赖
 
 ```sh
-git clone https://github.com/Lucasuiii/fudan-campus-mcp.git
+git clone https://github.com/Ykuang771/fudan-campus-mcp.git
 cd fudan-campus-mcp
 uv sync --locked
 ```
@@ -183,11 +189,11 @@ uv run --no-sync python -m fdu_mcp login
 | :--- | :--- | :---: | :--- |
 | **只读 · 仅教务与 eLearning** | `./deploy/stdio --module academic` | 16 | **最推荐新手起步**，工具少、上下文占用低 |
 | **只读 · 教务 + 校园空间** | `./deploy/stdio --module academic --module campus`（或无参数 `./deploy/stdio`） | 19 | 需查空教室、图书馆空座与食堂人流 |
-| **只读 · 教务 + 校园 + 饭卡** | `./deploy/stdio --ecard` | 20 | 在默认只读入口上增开校园一卡通流水查询 |
-| **只读 · 仅校园一卡通** | `./deploy/stdio --module ecard` | 1 | 只查饭卡消费、充值与退款流水 |
-| **只读 · 含邮箱与饭卡** | `./deploy/stdio --student-mail --ecard` | 22 | 开放全部只读工具（不加 `--ecard` 时为 21 项） |
+| **只读 · 教务 + 校园 + 饭卡** | `./deploy/stdio --ecard` | 21 | 在默认只读入口上增开校园一卡通流水查询 |
+| **只读 · 仅校园一卡通** | `./deploy/stdio --module ecard` | 2 | 只查饭卡消费、充值与退款流水 |
+| **只读 · 含邮箱与饭卡** | `./deploy/stdio --student-mail --ecard` | 23 | 开放全部只读工具（不加 `--ecard` 时为 21 项） |
 | **读写 · 含图书馆预约** | `uv run --no-sync python -m fdu_mcp serve` | 20 | 需要 Agent 帮忙预约图书馆座位（仍需 `confirm=true`） |
-| **读写 · 全功能（含发信与饭卡）** | `uv run --no-sync python -m fdu_mcp serve --student-mail --ecard` | 24 | 开放全部查询 + 图书馆预约 + 邮箱收发 + 校园卡流水（不加 `--ecard` 时为 23 项） |
+| **读写 · 全功能（含发信与饭卡）** | `uv run --no-sync python -m fdu_mcp serve --student-mail --ecard` | 25 | 开放全部查询 + 图书馆预约 + 邮箱收发 + 校园卡流水（不加 `--ecard` 时为 23 项） |
 | **极简 · 仅课表与考试** | `uv run --no-sync python -m fdu_mcp serve --course-only` | 2 | 只保留周课表与考试查询 |
 
 > **原理提示**：[deploy/stdio](deploy/stdio) 默认带有 `--read-only` 参数，会自动屏蔽图书馆预约与邮件发送工具。需要写入能力时，请直接调用 `.venv/bin/python -m fdu_mcp serve`（或通过 `uv run --no-sync` 调用）。
