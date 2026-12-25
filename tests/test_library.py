@@ -69,8 +69,9 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(outcome=outcome):
                 selected_seat = "002" if outcome == "ok" else None
                 submission = library.Result(status=outcome, message="fixture", booked_seat=selected_seat)
+                side_effect = [slots, seat_rows, []] if outcome == "ok" else [slots, seat_rows]
                 with patch.object(library, "list_areas", AsyncMock(return_value=[area])), \
-                     patch.object(library, "read_api", AsyncMock(side_effect=[slots, seat_rows])) as api, \
+                     patch.object(library, "read_api", AsyncMock(side_effect=side_effect)) as api, \
                      patch.object(library, "submit", AsyncMock(return_value=submission)) as submit:
                     result = await library.lookup(None, "fixture", req, page=page)
                 self.assertEqual(api.await_args_list[1].args[3], {
