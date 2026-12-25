@@ -357,18 +357,13 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reviewed.reviews[0].truncated)
         self.assertEqual(reviewed.reviews[0].rank.overall, 5)
 
-    async def test_reply_requires_confirm_and_never_retries_post_on_timeout(self):
-        with patch.object(forum.forum_vpn, "read", AsyncMock()) as post:
-            blocked = await fudan_forum_reply(32, "回复内容", confirm=False)
-        self.assertEqual(blocked.status, "invalid_input")
-        post.assert_not_called()
-
+    async def test_reply_sends_directly_and_never_retries_post_on_timeout(self):
         with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(return_value={
                     "id": 888, "hole_id": 32, "content": "回复内容", "time_created": "t",
                 })) as post:
-            ok = await fudan_forum_reply(32, " 回复内容 ", confirm=True)
+            ok = await fudan_forum_reply(32, " 回复内容 ")
         post.assert_awaited_once_with("/holes/32/floors", {}, data={"content": "回复内容"}, post=True)
         self.assertEqual((ok.status, ok.items[0].floor_id), ("ok", 888))
 

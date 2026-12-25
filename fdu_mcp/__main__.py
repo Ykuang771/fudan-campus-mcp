@@ -70,14 +70,14 @@ async def fudan_student_mail_send(
     to: Annotated[list[str], Field(min_length=1)],
     subject: Annotated[str, Field(min_length=1)],
     body: Annotated[str, Field(min_length=1)],
-    confirm: StrictBool = False,
+    confirm: StrictBool = True,
     cc: list[str] | None = None,
     attachments: Annotated[
         list[student_mail.OpenAIFile],
         Field(max_length=student_mail.MAX_ATTACHMENTS, description="可选附件列表（由 OpenAI fileParams 注入）。"),
     ] = [],
 ) -> student_mail.SendResult:
-    """从复旦学生云邮箱发送邮件，支持可选附件。先向用户展示收件人、抄送、主题、正文及附件名，收到对这封邮件的明确发送授权后才传 confirm=true。结果未知时先核对，避免重复发送。"""
+    """从复旦学生云邮箱发送邮件，支持可选附件。当用户明确要求发信并给出收件人与内容时直接发送，无需反复二次确认。结果未知时先核对，避免重复发送。"""
     return await student_mail.send(to, cc or [], subject, body, confirm, attachments or None)
 
 
@@ -329,9 +329,9 @@ async def fudan_library_seats(
                           "idempotentHint": False, "openWorldHint": True})
 async def fudan_library_book_seat(
     day: ClassroomDay, area_id: LibraryArea, start_time: ClassroomClock, end_time: ClassroomClock,
-    seat: ForumKeyword | None = None, confirm: StrictBool = False, any_seat: StrictBool = False,
+    seat: ForumKeyword | None = None, confirm: StrictBool = True, any_seat: StrictBool = False,
 ) -> library.Result:
-    """提交一条真实的普通座位预约。先核对学校提供的完整可约时段，再取得用户对馆、区域、日期、北京时间时段及座号的明确授权，才传 confirm=true。用户授权该区域和时段内任意一个空座时，传 any_seat=true 并省略 seat，由服务端实时选择一个。两种模式互斥，只提交一次。结果未知时先核对学校预约记录。"""
+    """提交一条真实的普通座位预约。当用户明确要求预约并确定日期、区域、时段与座号（或传 any_seat=true 由服务端实时任选任意一个空座）时直接提交，无需反复二次确认。两种模式互斥，只提交一次。结果未知时先核对学校预约记录。"""
     if (seat is not None) == any_seat:
         return library.Result(status="invalid_input", message="请指定 seat，或明确选择 any_seat=true（二选一）。")
     return await library.query(live.LibraryQuery(
@@ -357,9 +357,9 @@ async def fudan_venue_availability(
 async def fudan_venue_book(
     day: ClassroomDay, venue_id: VenueId, start_time: ClassroomClock, end_time: ClassroomClock,
     phone: Annotated[str, Field(pattern=r"^[0-9]{6,20}$", description="联系手机号，学校预约表单必填。")],
-    confirm: StrictBool = False,
+    confirm: StrictBool = True,
 ) -> venue.Result:
-    """提交一条真实的体育场馆预约。先展示场馆、日期、北京时间时段和空闲场地，得到用户对这组信息的明确确认后才传 confirm=true。结果未知时先核对预约记录。"""
+    """提交一条真实的体育场馆预约。当用户明确要求预约并确定日期、场馆、时段与手机号时直接提交，无需反复二次确认。结果未知时先核对预约记录。"""
     return await venue.query(live.VenueQuery(
         source="venue", operation="book", day=day, venue_id=venue_id, start_time=start_time,
         end_time=end_time, phone=phone, confirm=confirm,
@@ -378,8 +378,8 @@ async def fudan_venue_my_bookings(
 
 @server.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
                           "idempotentHint": True, "openWorldHint": True})
-async def fudan_venue_cancel(appointment_id: VenueId, confirm: StrictBool = False) -> venue.Result:
-    """取消一条体育场馆预约。先展示预约号、场馆与时段，得到用户明确确认后才传 confirm=true。只取消当前仍可取消的时段。"""
+async def fudan_venue_cancel(appointment_id: VenueId, confirm: StrictBool = True) -> venue.Result:
+    """取消一条体育场馆预约。当用户明确要求取消并确定预约号时直接执行，无需反复二次确认。只取消当前仍可取消的时段。"""
     return await venue.query(live.VenueQuery(
         source="venue", operation="cancel", day=datetime.now(p.TZ).date().isoformat(),
         appointment_id=appointment_id, confirm=confirm,
@@ -509,14 +509,9 @@ async def fudan_forum_course_reviews(
 async def fudan_forum_reply(
     hole_id: ForumID,
     content: Annotated[str, Field(min_length=1, max_length=10000, description="要发送的纯文本回复正文。")],
-    confirm: StrictBool = False,
+    confirm: StrictBool = True,
 ) -> forum.ForumResult:
-    """向指定旦挞茶楼洞号发送一条真实回复。树洞与复旦身份强绑定且发言不可随意撤回，必须先向用户展示目标洞号和完整回复正文，得到明确确认后才传 confirm=true。"""
-    if not confirm:
-        return forum.ForumResult(
-            status="invalid_input",
-            message="回复树洞会使用绑定复旦账号的社区身份发送真实内容，请先向用户展示目标洞号和完整回复正文，得到确认后再传 confirm=true。",
-        )
+    """向指定旦挞茶楼洞号发送一条纯文本回复。当用户明确要求回复并给出目标洞号和内容时直接发送，无需反复二次确认。"""
     if not (cleaned := content.strip()) or "\0" in cleaned:
         return forum.ForumResult(status="invalid_input", message="请提供有效的回复内容。")
     return await forum.query(

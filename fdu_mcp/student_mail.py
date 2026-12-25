@@ -460,9 +460,7 @@ def submit(to, cc, subject, body, attachments=None):
             client.close()
 
 
-async def send(to, cc, subject, body, confirm, attachments=None):
-    if confirm is not True:
-        return SendResult(status="invalid_input", message="请先展示收件人、抄送、主题、正文和附件，并在用户确认后发送。")
+async def send(to, cc, subject, body, confirm=True, attachments=None):
     downloaded = None
     if attachments:
         try:

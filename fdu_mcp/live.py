@@ -43,7 +43,7 @@ class ForumQuery(BaseModel):
     tag: str | None = Field(default=None, min_length=1, max_length=100)
     unread_only: bool = True
     content: str | None = Field(default=None, min_length=1, max_length=10000)
-    confirm: bool = False
+    confirm: bool = True
     course_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
     group_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
 
@@ -83,7 +83,7 @@ class LibraryQuery(BaseModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     seat: str | None = Field(default=None, min_length=1, max_length=100)
     any_seat: bool = False
-    confirm: bool = False
+    confirm: bool = True
     limit: StrictInt = Field(default=30, ge=1, le=100)
 
 
@@ -99,7 +99,7 @@ class VenueQuery(BaseModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     phone: str | None = Field(default=None, pattern=r"^[0-9]{6,20}$")
     appointment_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
-    confirm: bool = False
+    confirm: bool = True
     size: StrictInt = Field(default=10, ge=1, le=50)
 
 

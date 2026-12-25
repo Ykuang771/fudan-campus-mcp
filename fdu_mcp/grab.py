@@ -913,7 +913,7 @@ def register(server, *, read_only: bool = False) -> None:
         @server.tool(annotations=write_hint)
         async def fudan_venue_grab_schedule(day: str, venue_name: str, times: list[str],
                                             phone: str | None = None) -> Plan:
-            """登记一个「早上 7 点自动抢场地」的任务并立刻返回，不会等到开抢。day 是场地使用日期：传 auto 表示抢最近一批（想在明天早上抢就传 auto）；也可传 YYYY-MM-DD。times 是候选时段，按顺序尝试，形如 ["19:00-20:00","18:00-19:00"]。"""
+            """登记一个「早上 7 点自动抢场地」的任务并立刻返回，不会等到开抢。当用户明确给出场地和时段时直接登记，无需先反问确认。day 是场地使用日期：传 auto 表示抢最近一批（想在明天早上抢就传 auto）；也可传 YYYY-MM-DD。times 是候选时段，按顺序尝试，形如 ["19:00-20:00","18:00-19:00"]。"""
             return schedule(day, venue_name, times, phone or "")
 
     @server.tool(annotations=read_hint)
@@ -924,7 +924,7 @@ def register(server, *, read_only: bool = False) -> None:
     if not read_only:
         @server.tool(annotations=write_hint)
         async def fudan_venue_grab_cancel(task_id: str) -> Plan:
-            """撤销一个还没开跑（status=scheduled）的预约任务。"""
+            """撤销一个还没开跑（status=scheduled）的预约任务。当用户明确要求撤销并指定任务时直接执行，无需反复二次确认。"""
             return cancel(task_id)
 
     LOG.info("已挂载预约任务工具（read_only=%s）", read_only)

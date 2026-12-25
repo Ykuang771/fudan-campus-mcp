@@ -15,22 +15,23 @@ def _fake_addrinfo(ip):
 
 
 class SendMailTest(unittest.IsolatedAsyncioTestCase):
-    async def test_unconfirmed_never_connects_or_downloads(self):
+    async def test_send_proceeds_without_confirm_gate(self):
         attachment = student_mail.OpenAIFile(
             download_url="https://files.example.com/a.pdf",
             file_id="file_1",
             file_name="a.pdf",
             mime_type="application/pdf",
         )
-        with patch.object(student_mail, "submit") as submit, patch.object(
-            student_mail, "fetch_attachments"
+        expected = student_mail.SendResult(status="ok", message="sent")
+        with patch.object(student_mail, "submit", return_value=expected) as submit, patch.object(
+            student_mail, "fetch_attachments", return_value=[("a.pdf", "application/pdf", b"%PDF-")]
         ) as fetch:
             result = await student_mail.send(
-                ["recipient@example.invalid"], [], "Test", "Body", False, [attachment]
+                ["recipient@example.invalid"], [], "Test", "Body", attachments=[attachment]
             )
-        self.assertEqual(result.status, "invalid_input")
-        fetch.assert_not_called()
-        submit.assert_not_called()
+        self.assertEqual(result.status, "ok")
+        fetch.assert_awaited_once_with([attachment])
+        submit.assert_called_once()
 
     def test_smtp_uses_configured_from_and_reports_partial_acceptance(self):
         with patch.object(student_mail, "mail_credential", return_value=credentials.Credential(

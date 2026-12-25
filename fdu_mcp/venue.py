@@ -765,15 +765,11 @@ async def query(request: live.VenueQuery) -> Result:
     except ValueError:
         return Result(status="invalid_input", message="请提供有效的日期。")
     if request.operation == "book":
-        if not request.confirm:
-            return Result(status="invalid_input", message="请先确认场馆、日期与时段，再传 confirm=true 提交预约。")
         if request.venue_id is None or request.start_time is None or request.end_time is None:
             return Result(status="invalid_input", message="提交预约需要场馆 ID 与起止时刻。")
         if not (request.phone or "").strip():
             return Result(status="invalid_input", message="提交预约需要手机号（学校系统要求填写联系人手机）。")
     elif request.operation == "cancel":
-        if not request.confirm:
-            return Result(status="invalid_input", message="请先确认要取消的预约号，再传 confirm=true。")
         if not request.appointment_id:
             return Result(status="invalid_input", message="取消预约需要预约号（可用 my_bookings 查）。")
     elif (request.start_time is None) != (request.end_time is None):

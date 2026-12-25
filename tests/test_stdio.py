@@ -139,13 +139,12 @@ from fdu_mcp.__main__ import main
                 self.assertIn("any_seat", tool.inputSchema["properties"])
                 self.assertIn("任意一个空座", tool.description)
                 base = {"day": "2042-09-08", "area_id": "101", "start_time": "09:00", "end_time": "12:00"}
-                for args in ({**base, "any_seat": True},
-                             {**base, "any_seat": True, "seat": "001", "confirm": True},
-                             {**base, "confirm": True}):
+                for args in ({**base, "any_seat": True, "seat": "001"},
+                             {**base}):
                     result = await session.call_tool(tool.name, args)
                     self.assertFalse(result.isError)
                     self.assertEqual(result.structuredContent["status"], "invalid_input")
-                result = await session.call_tool(tool.name, {**base, "any_seat": True, "confirm": True})
+                result = await session.call_tool(tool.name, {**base, "any_seat": True})
                 self.assertFalse(result.isError)
                 self.assertEqual((result.structuredContent["status"], result.structuredContent["booked_seat"]),
                                  ("ok", "002"))
@@ -220,7 +219,7 @@ from fdu_mcp.__main__ import main
                         result = await session.call_tool(tool.name, TOOLS[tool.name])
                         self.assertFalse(result.isError)
                         expected = "unsupported" if tool.name.startswith("fudan_forum_") else "login_required"
-                        if booking or tool.name in {"fudan_jw_notice_detail", "fudan_school_notice_detail"}:
+                        if tool.name in {"fudan_jw_notice_detail", "fudan_school_notice_detail"}:
                             expected = "invalid_input"
                         self.assertEqual(result.structuredContent["status"], expected)
                         if tool.name == "fudan_classroom_availability":

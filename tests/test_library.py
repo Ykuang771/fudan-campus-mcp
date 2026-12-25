@@ -125,10 +125,10 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             submit.assert_not_awaited()
         self.assertEqual(result.status, "unavailable")
 
-    async def test_booking_requires_explicit_scope_and_confirmation_before_io(self):
+    async def test_booking_requires_explicit_scope_before_io(self):
         req = live.LibraryQuery(source="library", day=DAY, area_id="101", start_time="09:00",
-                                end_time="12:00", any_seat=True, confirm=True)
-        for update in ({"confirm": False}, {"seat": "001"}, {"end_time": None}, {"area_id": None}):
+                                end_time="12:00", any_seat=True)
+        for update in ({"seat": "001"}, {"end_time": None}, {"area_id": None}):
             with self.subTest(update=update):
                 invalid = req.model_copy(update=update)
                 with patch.object(live, "relay", AsyncMock()) as relay, \

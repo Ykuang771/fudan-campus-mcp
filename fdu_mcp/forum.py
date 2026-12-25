@@ -523,11 +523,6 @@ async def _load_tags(root: Path, fetch_tags):
 
 
 def _validate_reply(request: live.ForumQuery) -> str:
-    if not request.confirm:
-        raise SourceError(
-            "invalid_input",
-            "回复树洞会使用绑定复旦账号的社区身份发送真实内容，请先向用户展示目标洞号和完整回复正文，得到确认后再传 confirm=true。",
-        )
     text = (request.content or "").strip()
     if not text or "\0" in text:
         raise SourceError("invalid_input", "请提供有效的回复内容。")

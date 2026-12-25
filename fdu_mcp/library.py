@@ -315,10 +315,10 @@ def booking_validation(request: live.LibraryQuery) -> Result | None:
     if request.any_seat and request.seat is not None:
         return Result(status="invalid_input", message="指定座号与任意空座模式不能同时使用。")
     if is_booking(request) and (
-        not request.confirm or request.area_id is None or request.start_time is None
+        request.area_id is None or request.start_time is None
         or request.end_time is None or request.start_time >= request.end_time
     ):
-        return Result(status="invalid_input", message="请先明确授权区域、日期、起止时刻及指定座号或任意一个空座，再提交预约。")
+        return Result(status="invalid_input", message="提交预约需要区域、日期、起止时刻及指定座号或任意空座。")
     return None
 
 
