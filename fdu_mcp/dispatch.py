@@ -4,10 +4,10 @@ from collections import OrderedDict
 import json
 import sqlite3
 from pathlib import Path
-from contextlib import closing, suppress
+from contextlib import AsyncExitStack, suppress
 from datetime import datetime
 from pydantic import BaseModel
-from . import browser, parsers
+from . import browser, parsers, performance, public_cache
 from time import monotonic
 
 from mcp.server.fastmcp import FastMCP
@@ -53,34 +53,16 @@ class Health(BaseModel):
     task_counts: dict[str, int]
     recent: dict[str, dict]
     probe: dict | None = None
+    diagnostics: dict | None = None
 
 
-def metrics(event=None):
-    """Bounded local journal. Never log parameters, content, identifiers or errors."""
-    root = browser.state_dir()
-    path = root / "timings.sqlite3"
-    if not root.is_dir() or (event is None and not path.exists()):
-        return {}
-    with closing(sqlite3.connect(path, timeout=.25)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS timings(
-            id INTEGER PRIMARY KEY, tool TEXT, at TEXT, status TEXT, ms INTEGER,
-            queue INTEGER, bytes INTEGER, mode TEXT)""")
-        if event:
-            db.execute("INSERT INTO timings VALUES(NULL,?,?,?,?,?,?,?)", event)
-            db.execute("DELETE FROM timings WHERE id <= (SELECT MAX(id)-2000 FROM timings)")
-            return
-        rows = db.execute("""SELECT t.tool,t.at,t.status,t.ms,t.queue,t.bytes,t.mode,
-            a.mean,a.n,a.errors,a.last_ok FROM timings t JOIN (
-            SELECT max(id) last, round(avg(ms)) mean, count(*) n,
-            sum(status NOT IN ('ok','empty')) errors,
-            max(CASE WHEN status IN ('ok','empty') THEN at END) last_ok
-            FROM timings GROUP BY tool) a ON t.id=a.last""")
-        return {row[0]:dict(zip(("at","status","ms","queue_ms","bytes","mode","mean_ms",
-                                 "calls","errors","last_ok"),row[1:])) for row in rows}
+def metrics(days=None):
+    return performance.history(browser.state_dir(), days)
 
 
 class CampusMCP(FastMCP):
-    async def prepare(self):
+    async def prepare(self, *, serving=False):
+        self._serving = serving
         # Called after module and read-only filtering, once per stdio event loop.
         self._catalog = {tool.name: tool for tool in await self.list_tools()}
         self._profile = asyncio.Lock()
@@ -92,23 +74,31 @@ class CampusMCP(FastMCP):
 
     async def _invoke(self, name, arguments, tool):
         if name == "fudan_system_status":
-            return await super().call_tool(name, arguments)
+            _, data = await super().call_tool(name, arguments)
+            if data.get("diagnostics") is None:
+                data.pop("diagnostics", None)
+            return [TextContent(type="text", text=json.dumps(data, ensure_ascii=False, separators=(",", ":")))], data
         gate = self._public if name in INDEPENDENT else self._profile
         start = monotonic()
-        try:
-            async with asyncio.timeout(15):
-                await gate.acquire()
-        except TimeoutError:
-            await self.record(name, start, start, "queue_timeout")
-            raise ToolError("前一项查询尚未结束，本次未执行。请稍后再试。") from None
-        acquired = monotonic()
-        try:
-            result = await super().call_tool(name, arguments)
-        except Exception:
-            await self.record(name, start, acquired, "tool_error")
-            raise
-        finally:
-            gate.release()
+        stats = performance.Activity()
+        async with AsyncExitStack() as stack:
+            try:
+                async with asyncio.timeout(15):
+                    await stack.enter_async_context(gate)
+                    if self._serving and name in public_cache.NAMES:
+                        await stack.enter_async_context(public_cache.notice_slot(browser.state_dir()))
+            except TimeoutError:
+                await self.record(name, start, monotonic(), "queue_timeout", mode="queue")
+                raise ToolError("前一项查询尚未结束，本次未执行。请稍后再试。") from None
+            acquired = monotonic()
+            token = performance.activity.set(stats)
+            try:
+                result = await super().call_tool(name, arguments)
+            except Exception:
+                await self.record(name, start, acquired, "tool_error", stats=stats)
+                raise
+            finally:
+                performance.activity.reset(token)
         if not isinstance(result, tuple) or not tool.outputSchema:
             return result
         _, data = result
@@ -116,16 +106,21 @@ class CampusMCP(FastMCP):
             schema = tool.outputSchema
             data = compact(data, schema, schema.get("$defs", {}))
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        await self.record(name, start, acquired, data.get("status"), len(text.encode()), data.get("transport","live"))
+        mode = data.get("transport") or ("browser" if stats.browser else "http" if stats.requests else "live")
+        await self.record(name, start, acquired, data.get("status"), len(text.encode()), mode, stats)
         return [TextContent(type="text", text=text)], data
 
-    async def record(self, name, start, acquired, status, size=0, mode="live"):
+    async def record(self, name, start, acquired, status, size=0, mode="live", stats=None):
+        if not self._serving:
+            return
+        stats = stats or performance.Activity()
         event = (name, datetime.now(parsers.TZ).isoformat(timespec="seconds"), status,
-                 round((monotonic()-start)*1000), round((acquired-start)*1000), size, mode)
+                 round((monotonic()-start)*1000), round((acquired-start)*1000), size, mode,
+                 stats.launches, stats.requests, stats.network_ms, stats.login_ms)
         with suppress(sqlite3.Error, OSError):
-            await asyncio.to_thread(metrics, event)
+            await asyncio.to_thread(performance.record, browser.state_dir(), event)
 
-    async def health(self, probe):
+    async def health(self, probe, days=None):
         from . import grab
         from collections import Counter
         if not hasattr(self, "_catalog"):
@@ -154,8 +149,16 @@ class CampusMCP(FastMCP):
             counts = dict(Counter(t.status for t in await asyncio.to_thread(grab.load_tasks)))
         history = {}
         with suppress(sqlite3.Error, OSError):
-            history = await asyncio.to_thread(metrics)
-        return Health(status="ok", version="0.2.0", rss_kib=rss, task_counts=counts,
+            history = await asyncio.to_thread(metrics, days)
+        detail = None
+        if days:
+            detail = {"days": days, "max_events": performance.MAX_EVENTS,
+                      "service_memory_kib": performance.cgroup_memory_kib(),
+                      "live_ms": "实测调用耗时，扣除排队，排除缓存及合并等待；网络和认证仅统计已接入的路径"}
+            for filename in (performance.JOURNAL, public_cache.DATABASE):
+                with suppress(OSError):
+                    detail[filename] = (browser.state_dir() / filename).stat().st_size
+        return Health(status="ok", version="0.2.1", diagnostics=detail, rss_kib=rss, task_counts=counts,
                       browser_active=bool(browser._idle_pool and browser._idle_pool.context),
                       pending=max(0,len(self._pending)-1), cached=sum(t>monotonic() for t,_ in self._recent.values()),
                       recent={k:v for k,v in history.items() if k in self._catalog}, probe=info)
@@ -176,25 +179,56 @@ class CampusMCP(FastMCP):
             finally:
                 self._generation += 1
 
-        key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        refresh = False
+        if name in public_cache.NAMES and arguments:
+            arguments = arguments.copy()
+            refresh = arguments.pop("refresh", False)
+            if type(refresh) is not bool:
+                raise ToolError("refresh 必须为布尔值。")
+        key = (name, json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
         cached = self._recent.get(key)
-        if cached:
+        if cached and not refresh:
             if monotonic() < cached[0]:
                 t = monotonic()
                 await self.record(name, t, t, "ok", len(cached[1][0][0].text.encode()), "cache")
                 return cached[1]
             self._recent.pop(key)
-        flight = (self._generation, key)
+        flight = (self._generation, key, refresh)
         if flight in self._pending:
-            return await asyncio.shield(self._pending[flight])
+            t = monotonic()
+            joined = await asyncio.shield(self._pending[flight])
+            if isinstance(joined, tuple):
+                await self.record(name, t, monotonic(), joined[1].get("status"),
+                                  len(joined[0][0].text.encode()), "joined")
+            return joined
         future = asyncio.get_running_loop().create_future()
         self._pending[flight] = future
         try:
-            result = await self._invoke(name, arguments, tool)
             ttl = PUBLIC_TTL.get(name)
+            shared = self._serving and name in public_cache.NAMES
+            if shared and refresh:
+                with suppress(sqlite3.Error, OSError):
+                    await asyncio.to_thread(public_cache.exchange, browser.state_dir(), key, invalidate=True)
+            if shared and not refresh:
+                start = monotonic()
+                with suppress(sqlite3.Error, OSError, ValueError):
+                    hit = await asyncio.to_thread(public_cache.exchange, browser.state_dir(), key, ttl=ttl)
+                    if hit:
+                        text, data = hit
+                        result = ([TextContent(type="text", text=text)], data)
+                        await self.record(name, start, start, "ok", len(text.encode()), "shared_cache")
+                        future.set_result(result)
+                        return result
+            result = await self._invoke(name, arguments, tool)
             if (ttl and isinstance(result, tuple) and result[1].get("status") == "ok"
                     and result[1].get("fetched_at") and len(result[0][0].text) <= 32000):
-                self._recent[key] = (monotonic() + ttl, result)
+                if shared:
+                    with suppress(sqlite3.Error, OSError):
+                        await asyncio.to_thread(public_cache.exchange, browser.state_dir(), key,
+                                                result[0][0].text, ttl)
+                    self._recent.pop(key, None)
+                else:
+                    self._recent[key] = (monotonic() + ttl, result)
                 if len(self._recent) > 24:
                     self._recent.popitem(last=False)
             future.set_result(result)

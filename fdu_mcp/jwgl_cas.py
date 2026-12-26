@@ -172,7 +172,9 @@ async def establish(root, client):
     try:
         account = credentials.Credential(**json.loads(payload))
         async with asyncio.timeout(28):
-            return await _authenticate(client, account, marker)
+            from .performance import measure
+            with measure(login=True):
+                return await _authenticate(client, account, marker)
     except FileExistsError:
         return None
     except parsers.SourceError:

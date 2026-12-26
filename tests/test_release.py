@@ -20,7 +20,8 @@ class ReleaseTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(state.stop)
 
     async def asyncSetUp(self):
-        await entry.server.prepare()
+        await entry.server.prepare(serving=True)
+        self.addAsyncCleanup(entry.server.prepare)
 
     async def test_canteen_http_snapshot_is_origin_scoped(self):
         from types import SimpleNamespace
@@ -54,7 +55,7 @@ class ReleaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await call(), results[0])
             upstream.assert_awaited_once()
             self.assertEqual(dispatch.metrics()[name]["mode"], "cache")
-            self.assertNotIn(b"private-", (self.root / "timings.sqlite3").read_bytes())
+            self.assertNotIn(b"private-", (self.root / dispatch.performance.JOURNAL).read_bytes())
             await entry.server.health("library")
             self.assertEqual(upstream.await_count, 2)
 

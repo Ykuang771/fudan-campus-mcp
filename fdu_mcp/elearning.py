@@ -641,7 +641,9 @@ async def in_browser(context, root, operation):
     except SourceError as error:
         if error.status != "login_required":
             raise
-        await authenticate(context, root)
+        from .performance import measure
+        with measure(login=True):
+            await authenticate(context, root)
         result = await read(context.request, operation)
     await save_session(context, root)
     return result

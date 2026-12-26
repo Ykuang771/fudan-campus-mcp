@@ -150,7 +150,9 @@ def article_login_required():
 async def public_article(url):
     async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
         for _ in range(3):
-            response = await client.get(url)
+            from .performance import measure
+            with measure():
+                response = await client.get(url)
             if response.is_redirect:
                 target = urljoin(url, response.headers.get("location", ""))
                 if browser.auth_url(target) or (
@@ -253,7 +255,9 @@ async def query(keyword=None, since=None, limit=10, pages=2):
                     break
                 if url in visited:
                     raise p.changed("教务处通知分页出现循环。")
-                response = await client.get(url)
+                from .performance import measure
+                with measure():
+                    response = await client.get(url)
                 response.raise_for_status()
                 rows, url = parse_page(response.text)
                 visited.add(str(response.url))

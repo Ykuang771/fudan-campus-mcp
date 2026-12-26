@@ -101,8 +101,9 @@ async def fudan_school_notices(
     source: Annotated[str, Field(min_length=1, max_length=60, description="部门或院系 ID/名称/简称（如 未来信息创新学院、fit、研究生院、gs、总务处）。留空则返回全部 42 个支持来源列表。")] | None = None,
     keyword: Annotated[str, Field(min_length=1, max_length=100, description="可选标题关键词筛选。")] | None = None,
     limit: Annotated[StrictInt, Field(ge=1, le=50)] = 15,
+    refresh: StrictBool = False,
 ) -> school_notices.ListResult:
-    """免登录查复旦 42 个学校部门与院系官网通知（含未来信息创新学院、研究生院、教务处、总务处等）。不传 source 时返回全部来源清单。"""
+    """refresh=true 跳过短缓存。免登录查复旦 42 个学校部门与院系官网通知（含未来信息创新学院、研究生院、教务处、总务处等）。不传 source 时返回全部来源清单。"""
     return await school_notices.query_list(source=source, keyword=keyword, limit=limit)
 
 
@@ -199,8 +200,9 @@ async def fudan_jw_notices(
     since: ClassroomDay | None = None,
     limit: Annotated[StrictInt, Field(ge=1, le=30)] = 10,
     pages: Annotated[StrictInt, Field(ge=1, le=5)] = 2,
+    refresh: StrictBool = False,
 ) -> notices.Result:
-    """查复旦教务处公开通知。支持按标题关键词、发布日期下限筛选，返回原文链接和扫描范围，无需登录。正文可用 fudan_school_notice_detail 读取。"""
+    """refresh=true 跳过短缓存。查复旦教务处公开通知。支持按标题关键词、发布日期下限筛选，返回原文链接和扫描范围，无需登录。正文可用 fudan_school_notice_detail 读取。"""
     return await notices.query(keyword, since, limit, pages)
 
 
@@ -227,16 +229,27 @@ async def fudan_elearning_courses(keyword: ForumKeyword | None = None) -> elearn
 
 @server.tool(annotations=READ_ONLY)
 async def fudan_elearning_course_updates(
-    course_id: CanvasCourse,
+    course_id: CanvasCourse | None = None,
     kind: Literal["all", "assignments", "announcements"] = "all",
     since: ClassroomDay | None = None,
+    course_name: ForumKeyword | None = None,
 ) -> elearning.Result:
-    """查指定 eLearning 课程的近期动态、全部作业或课程公告。kind 默认 all（近 7 天公告与更新的作业，可用 since 调整），设为 assignments 查全部作业，设为 announcements 查公告。"""
+    """course_id 或 course_name 二选一，已知 ID 更快。all 查近 7 天公告与作业更新，assignments 查全部作业，announcements 查公告。"""
+    if (course_id is None) == (course_name is None) or (course_name is not None and not course_name.strip()):
+        return elearning.Result(status="invalid_input", message="请只提供 course_id 或非空 course_name 中的一项。")
     if since is not None:
         try:
             date.fromisoformat(since)
         except ValueError:
             return elearning.Result(status="invalid_input", message="请提供有效的日期。")
+    if course_name is not None:
+        matches = await fudan_elearning_courses(keyword=course_name)
+        if matches.status != "ok" or not matches.items:
+            return matches
+        if len(matches.items) != 1:
+            return elearning.Result(status="invalid_input", message="匹配到多门课程，请用候选 course_id 指定。",
+                                    items=matches.items[:8], truncated=len(matches.items) > 8)
+        course_id = matches.items[0].course_id
     operation = "updates" if kind == "all" else kind
     return await elearning.query(live.ElearningQuery(
         source="elearning", operation=operation, course_id=course_id, since=since,
@@ -492,9 +505,10 @@ async def fudan_forum_reply(
 @server.tool(annotations=READ_ONLY)
 async def fudan_system_status(
     probe: Literal["academic", "library", "canteen", "elearning", "venue", "forum", "ecard"] | None = None,
+    days: Literal[1, 7, 30] | None = None,
 ) -> Health:
-    """默认只查本地状态、近期耗时、缓存和队列。指定 probe 只读实测一个已启用系统，不返回业务内容。"""
-    return await server.health(probe)
+    """days 可选 1/7/30 天详细统计，最多最近 2000 次。默认只查本地状态、近期耗时、缓存和队列。指定 probe 只读实测一个已启用系统，不返回业务内容。"""
+    return await server.health(probe, days)
 
 
 TOOL_MODULES = {
@@ -703,7 +717,7 @@ def forum_credentials():
 
 
 async def _serve_stdio():
-    await server.prepare()
+    await server.prepare(serving=True)
     async with b.idle_browser_pool(idle_seconds=15), http_session.connection_pools():
         await server.run_stdio_async()
 

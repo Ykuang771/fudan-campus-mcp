@@ -327,6 +327,10 @@ async def _prepare_context(context, root: Path, *, manual: bool) -> None:
 @asynccontextmanager
 async def browser(root: Path, *, manual: bool = False, extra_args: tuple[str, ...] = (),
                   user_agent: str | None = None, reusable: bool = False):
+    from .performance import activity
+    stats = activity.get()
+    if stats is not None:
+        stats.browser = True
     profile = root / "chromium"
     if not manual and not profile.exists():
         raise login_required()
@@ -343,6 +347,8 @@ async def browser(root: Path, *, manual: bool = False, extra_args: tuple[str, ..
                 playwright = await pcm.__aenter__()
                 try:
                     kwargs = _launch_options(profile, manual=False, extra_args=extra_args, user_agent=user_agent)
+                    if stats is not None:
+                        stats.launches += 1
                     context = await playwright.chromium.launch_persistent_context(**kwargs)
                     await _prepare_context(context, root, manual=False)
                 except Exception:
@@ -371,6 +377,8 @@ async def browser(root: Path, *, manual: bool = False, extra_args: tuple[str, ..
     profile = prepare_browser(root)
     async with async_playwright() as playwright:
         kwargs = _launch_options(profile, manual=manual, extra_args=extra_args, user_agent=user_agent)
+        if stats is not None:
+            stats.launches += 1
         context = await playwright.chromium.launch_persistent_context(**kwargs)
         try:
             await _prepare_context(context, root, manual=manual)

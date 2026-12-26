@@ -5,6 +5,9 @@ from fdu_mcp import __main__ as entry
 
 
 class ReadOnlyMcpContractTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await entry.server.prepare(serving=False)
+
     async def test_library_catalog_reaches_mock_upstream(self):
         for args in [
             {"day": "2030-01-02", "library_name": "Test library"},

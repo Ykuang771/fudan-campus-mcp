@@ -165,7 +165,9 @@ class Client:
             else:
                 kwargs["content"] = data
         try:
-            response = await self._client.request(method.upper(), url, **kwargs)
+            from .performance import measure
+            with measure():
+                response = await self._client.request(method.upper(), url, **kwargs)
         except httpx.HTTPError as error:
             raise browser.BrowserError(str(error)) from None
         return _Response(response)

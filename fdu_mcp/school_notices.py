@@ -173,7 +173,9 @@ async def _fetch_notice(client: httpx.AsyncClient, url: str) -> httpx.Response:
     if source_host is None:
         raise p.SourceError("invalid_input", "仅支持来源清单中的 HTTPS 通知链接。")
     for _ in range(6):
-        resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=False)
+        from .performance import measure
+        with measure():
+            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=False)
         if not resp.has_redirect_location:
             return resp
         next_url = _source_link(str(resp.url), resp.headers["location"])
