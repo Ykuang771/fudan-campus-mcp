@@ -83,12 +83,6 @@ def main():
     elif sys.argv[1] == "remove-forum":
         (STATE / "fudan-forum.cred").unlink(missing_ok=True)
         print("RN 茶楼托管资料已移除。")
-    elif sys.argv[1] == "store-mail":
-        provision("fudan-mail")
-        print("RN 学生邮箱客户端凭据已加密保存。")
-    elif sys.argv[1] == "remove-mail":
-        (STATE / "fudan-mail.cred").unlink(missing_ok=True)
-        print("RN 学生邮箱客户端凭据已移除。")
     else:
         raise SystemExit(64)
 

@@ -288,7 +288,8 @@ async def read(context, root, request, *, api_only=False):
                           message="已读取课表中有排课的课程。", semester_id=sid,
                           selected_courses=courses, fetched_at=datetime.now(parsers.TZ))
         endpoint = base + SEARCH
-        html = await services.timetable_page(context, page, base, root=root)
+        if request.operation != "syllabus":
+            html = await services.timetable_page(context, page, base, root=root)
         if request.operation == "week":
             return teaching_week(html, date.fromisoformat(request.day) if request.day else datetime.now(parsers.TZ).date(),
                                  request.semester_id)

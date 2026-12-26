@@ -620,9 +620,11 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
         return await answer(request, lambda: asyncio.to_thread(run_cli, args))
 
     try:
-        active = await live.relay(browser.state_dir(), request, ForumResult)
+        active = await live.relay(browser.state_dir(), request, ForumResult, require_reply=request.operation == "reply")
     except (OSError, TimeoutError, ValueError):
-        return ForumResult(status="request_failed", message="无法从 RN 登录浏览器读取树洞。")
+        if request.operation == "reply":
+            return ForumResult(status="request_failed", message="回复结果未知，请检查原帖，不要自动重发。")
+        return ForumResult(status="request_failed", message="无法从登录浏览器读取树洞。")
     if active is not None:
         return active
     root = browser.state_dir()

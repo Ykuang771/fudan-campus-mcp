@@ -120,6 +120,8 @@ def save_routes(root: Path, routes: dict) -> None:
 
 
 def clear_browser(root: Path) -> None:
+    (root / "venue-session.json").unlink(missing_ok=True)
+    (root / "canteen-session.json").unlink(missing_ok=True)
     profile = root / "chromium"
     if profile.exists():
         private_dir(profile)
@@ -132,8 +134,6 @@ def clear_browser(root: Path) -> None:
     (root / "canteen-otp-window.pending").unlink(missing_ok=True)
     (root / "ecard-session.json").unlink(missing_ok=True)
     (root / "ecard-login.pending").unlink(missing_ok=True)
-    (root / "ehall-apps-cache.json").unlink(missing_ok=True)
-    (root / "ehall-login.pending").unlink(missing_ok=True)
     (root / "notices-login.pending").unlink(missing_ok=True)
     (root / "elearning-session.json").unlink(missing_ok=True)
     (root / "elearning-login.pending").unlink(missing_ok=True)

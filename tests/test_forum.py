@@ -169,7 +169,8 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
                 active, {"domain": "id.fudan.edu.cn"},
                 {"domain": ".webvpn.fudan.edu.cn", "expires": 1},
             ])
-            self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+            if forum.os.name == "posix":
+                self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
             context = AsyncMock()
             await forum_vpn.restore_vpn(context, root)
             context.add_cookies.assert_awaited_once_with([active])
@@ -203,7 +204,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_webvpn_uses_fixed_floors_path(self):
         payload = [{"hole_id": 32, "id": 64, "content": "虚构楼层"}]
-        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.live, "relay", new_callable=AsyncMock, return_value=None), \
                 patch.object(forum.forum_vpn, "read", new_callable=AsyncMock, return_value=payload) as fetch:
             result = await fudan_forum_thread(32, 5, 3)
@@ -218,12 +219,13 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+            with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                     patch.object(forum.browser, "state_dir", return_value=root):
                 async with live.serve(root, respond):
                     result = await fudan_forum_thread(32)
         self.assertEqual(result.status, "empty")
 
+    @unittest.skipUnless(forum.fcntl, "danta CLI requires POSIX")
     async def test_search_option_like_keyword_is_data(self):
         mock_reply = json.dumps([
             {"hole_id": 32, "id": 64, "content": "虚构" * 1200, "anonyname": "内部字段"},
@@ -242,6 +244,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.items[0].truncated)
         self.assertNotIn("内部字段", result.model_dump_json())
 
+    @unittest.skipUnless(forum.fcntl, "danta CLI requires POSIX")
     async def test_forum_login_error_does_not_return_cli_stderr(self):
         error = b"Not logged in. Run danta login. fictional token"
         with TemporaryDirectory() as directory, patch.object(forum.browser, "state_dir", return_value=Path(directory)), \
@@ -283,7 +286,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             "tags": [{"id": 1, "name": "高数"}, {"id": 2, "name": "提问"}],
             "floors": {"first_floor": {"content": "题目求助"}},
         }]
-        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(return_value=sample)) as fetch:
             result = await fudan_forum_latest(1, 5, tag=" 高数 ")
@@ -299,7 +302,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             {"id": 13, "name": "恋爱", "temperature": 9999, "nsfw": False},
         ]
         with TemporaryDirectory() as directory, \
-                patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+                patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.browser, "state_dir", return_value=Path(directory)), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(return_value=catalog)) as fetch:
@@ -316,7 +319,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             "code": "reply", "has_read": False, "related_floor_id": 705,
             "data": {"hole_id": 321}, "time_created": "2026-12-08T10:00:00+08:00",
         }]
-        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(return_value=payload)) as fetch:
             result = await fudan_forum_messages(unread_only=True, limit=10)
@@ -342,7 +345,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             }],
         }
         with TemporaryDirectory() as directory, \
-                patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+                patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.browser, "state_dir", return_value=Path(directory)), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(side_effect=[catalog, detail])) as fetch:
@@ -358,7 +361,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reviewed.reviews[0].rank.overall, 5)
 
     async def test_reply_sends_directly_and_never_retries_post_on_timeout(self):
-        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(return_value={
                     "id": 888, "hole_id": 32, "content": "回复内容", "time_created": "t",
@@ -378,7 +381,7 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             "tags": [{"name": "收藏tag"}], "floors": {"first_floor": {"content": "首" * 3000}},
         }
         floor = {"id": 888, "hole_id": 77, "ranking": 2, "content": "回" * 2500, "time_created": "c2"}
-        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn"}, clear=True), \
+        with patch.dict(forum.os.environ, {"FDU_FORUM_CONNECTION": "webvpn", "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}, clear=True), \
                 patch.object(forum.live, "relay", AsyncMock(return_value=None)), \
                 patch.object(forum.forum_vpn, "read", AsyncMock(side_effect=[
                     [hole], [hole], [hole], [floor],

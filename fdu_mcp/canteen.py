@@ -1,5 +1,7 @@
 """Read the school's live canteen counts."""
 import asyncio
+import json
+import time
 import re
 from contextlib import suppress
 from datetime import datetime
@@ -83,6 +85,19 @@ def present(html, campus):
                   available=available, fetched_at=datetime.now(p.TZ))
 
 
+SESSION = "canteen-session.json"
+
+
+async def remember(context, root):
+    from .forum_vpn import save_private_json
+    if not hasattr(context, "cookies"):
+        return
+    with suppress(OSError, browser.BrowserError):
+        cookies = [c for c in await context.cookies(URL) if c["domain"].lstrip(".") == "my.fudan.edu.cn"]
+        if cookies:
+            save_private_json(root / SESSION, {"cookies": cookies, "time": time.time()})
+
+
 async def save_from_browser(context, root):
     for page in reversed(context.pages):
         if urlsplit(page.url)._replace(query="", fragment="").geturl() != URL:
@@ -91,6 +106,7 @@ async def save_from_browser(context, root):
         if urlsplit(page.url)._replace(query="", fragment="").geturl() != URL:
             continue
         result = present(html, None)
+        await remember(context, root)
         credentials.reset_attempt(root, attempt_file=ATTEMPT)
         return result
     raise login_required()
@@ -148,6 +164,7 @@ async def read(context, root, operation, *, api_only=False):
                 if urlsplit(page.url).netloc == "my.fudan.edu.cn":
                     with suppress(p.SourceError):
                         result = present(await page.content(), operation.campus)
+                        await remember(context, root)
                         credentials.reset_attempt(root, attempt_file=ATTEMPT)
                         return result
             await asyncio.sleep(0.35)
@@ -155,7 +172,10 @@ async def read(context, root, operation, *, api_only=False):
             raise login_required()
         raise p.changed("食堂页面未返回可识别的数据。")
     except p.SourceError as error:
-        return Result(status=error.status, message=str(error))
+        message = str(error)
+        if error.status == "login_required" and (browser.state_dir() / ATTEMPT).exists():
+            message = "食堂 UIS 上次认证未完成，已停止重复提交。请在专用浏览器运行 login --canteen 完成增强认证并输入 canteen 验证。"
+        return Result(status=error.status, message=message)
     except (browser.BrowserError, OSError, ValueError, TimeoutError):
         return Result(status="request_failed", message="食堂人数查询连接失败或超时。")
     finally:
@@ -172,8 +192,25 @@ async def query(operation):
         with browser.profile_lock() as root:
             if not (root / "chromium").exists():
                 raise login_required()
+            snapshot = root / SESSION
+            if snapshot.is_file():
+                from . import http_session
+                with suppress(OSError, ValueError, KeyError, TypeError, browser.BrowserError, p.SourceError):
+                    saved = json.loads(snapshot.read_text(encoding="utf8"))
+                    if 0 <= time.time() - saved["time"] < 86400:
+                        api = await http_session.new_context(storage_state=saved, scope=("campus", root))
+                        try:
+                            from types import SimpleNamespace
+                            result = present(await browser.get_body(SimpleNamespace(request=api), URL, URL), operation.campus)
+                            credentials.reset_attempt(root, attempt_file=ATTEMPT)
+                            return result
+                        finally:
+                            await api.dispose()
             return await campus_session.read(root, operation, read, start_direct=True)
     except p.SourceError as error:
-        return Result(status=error.status, message=str(error))
+        message = str(error)
+        if error.status == "login_required" and (browser.state_dir() / ATTEMPT).exists():
+            message = "食堂 UIS 上次认证未完成，已停止重复提交。请在专用浏览器运行 login --canteen 完成增强认证并输入 canteen 验证。"
+        return Result(status=error.status, message=message)
     except (browser.BrowserError, OSError, ValueError, TimeoutError):
         return Result(status="request_failed", message="食堂人数查询连接失败或超时。")

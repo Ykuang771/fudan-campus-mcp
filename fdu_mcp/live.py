@@ -43,7 +43,6 @@ class ForumQuery(BaseModel):
     tag: str | None = Field(default=None, min_length=1, max_length=100)
     unread_only: bool = True
     content: str | None = Field(default=None, min_length=1, max_length=10000)
-    confirm: bool = True
     course_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
     group_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
 
@@ -83,7 +82,6 @@ class LibraryQuery(BaseModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     seat: str | None = Field(default=None, min_length=1, max_length=100)
     any_seat: bool = False
-    confirm: bool = True
     limit: StrictInt = Field(default=30, ge=1, le=100)
 
 
@@ -99,7 +97,6 @@ class VenueQuery(BaseModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     phone: str | None = Field(default=None, pattern=r"^[0-9]{6,20}$")
     appointment_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
-    confirm: bool = True
     size: StrictInt = Field(default=10, ge=1, le=50)
 
 
@@ -132,7 +129,7 @@ class AcademicQuery(BaseModel):
     day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
-OverviewWindow = Literal["today", "week", "next_7_days", "overdue"]
+OverviewWindow = Literal["today", "tomorrow", "week", "next_week", "next_7_days", "overdue"]
 
 
 class OverviewQuery(BaseModel):
@@ -140,6 +137,8 @@ class OverviewQuery(BaseModel):
 
     source: Literal["overview"]
     window: OverviewWindow
+    assignments_only: bool = False
+    course_keyword: str | None = Field(default=None, max_length=100)
 
 
 class CanteenQuery(BaseModel):
@@ -215,19 +214,9 @@ class BusQuery(BaseModel):
     after_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
-class EhallAppsQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    source: Literal["ehall_apps"]
-    keyword: str | None = Field(default=None, min_length=1, max_length=120)
-    category: str | None = Field(default=None, min_length=1, max_length=60)
-    limit: StrictInt = Field(default=30, ge=1, le=100)
-
-
 Request = (Query | ForumQuery | ClassroomQuery | LibraryQuery | VenueQuery | ElearningQuery | AcademicQuery
            | OverviewQuery | CanteenQuery | EcardQuery | EcardSummaryQuery | EcardBalanceQuery
-           | NoticeQuery | GradesQuery | CurriculumQuery | ElectricityQuery | BusQuery
-           | EhallAppsQuery)
+           | NoticeQuery | GradesQuery | CurriculumQuery | ElectricityQuery | BusQuery)
 REQUEST = TypeAdapter(Request)
 
 
@@ -260,7 +249,7 @@ async def serve(root: Path, read):
                     await writer.wait_closed()
 
         meta_path.unlink(missing_ok=True)
-        server = await asyncio.start_server(handle_tcp, host="127.0.0.1", port=0, limit=4096)
+        server = await asyncio.start_server(handle_tcp, host="127.0.0.1", port=0, limit=65536)
         try:
             port = server.sockets[0].getsockname()[1]
             meta_tmp = root / ".browser.tcp.tmp"
@@ -291,7 +280,7 @@ async def serve(root: Path, read):
                 await writer.wait_closed()
 
     socket_path.unlink(missing_ok=True)
-    server = await asyncio.start_unix_server(handle, path=socket_path, limit=4096)
+    server = await asyncio.start_unix_server(handle, path=socket_path, limit=65536)
     try:
         socket_path.chmod(0o600)
         async with server:

@@ -13,7 +13,7 @@ class LibraryBookingReceiptTest(unittest.IsolatedAsyncioTestCase):
         now = datetime.now(library.TZ)
         day = now.date().isoformat()
         request = live.LibraryQuery(source="library", day=day, area_id="17",
-                                    seat="013", start_time="14:16", end_time="22:00", confirm=True)
+                                    seat="013", start_time="14:16", end_time="22:00")
         booked = library.Result(status="ok", message="booked", booked_seat="013")
         unknown = library.Result(status="booking_unknown", message="unknown")
         rejected = library.Result(status="rejected", message="rejected")

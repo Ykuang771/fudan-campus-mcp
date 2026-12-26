@@ -181,16 +181,27 @@ async def read_from_browser(context, root, request: live.Query, *, api_only=Fals
         routes = b.read_routes(root)
         if not routes.get("jwgl"):
             raise b.login_required()
-        if source == p.COURSES and request.week is None:
-            raise p.SourceError("invalid_input", "需要指定教学周。")
         base = b.configured_jwgl(routes)
         if not api_only:
             page = await context.new_page()
             await page.set_extra_http_headers({"Cache-Control": "no-cache", "Pragma": "no-cache"})
         if source == p.COURSES:
-            table, semester_id, monday = await timetable_data(context, page, base, request.wanted, root=root)
-            metadata.update(semester_id=semester_id, semester_start=monday, week=request.week)
-            items = p.classes(table, monday, request.week)
+            week = request.week
+            if week is None:
+                from .academic import teaching_week
+                html = await timetable_page(context, page, base, root=root)
+                current = teaching_week(html, datetime.now(p.TZ).date(), request.wanted)
+                if current.week is None or current.week > 53:
+                    return p.Result(status="empty", source=source, items=[], semester_id=current.semester_id,
+                                    message="今天不在可查询的教学周范围内。", fetched_at=datetime.now(p.TZ))
+                week = current.week
+                semester_id, monday = p.semester(html, current.semester_id)
+                url = base + b.TIMETABLE_PATH
+                table = p.student_table(await b.get_body(context, f"{url}/semester/{semester_id}/print-data", url))
+            else:
+                table, semester_id, monday = await timetable_data(context, page, base, request.wanted, root=root)
+            metadata.update(semester_id=semester_id, semester_start=monday, week=week)
+            items = p.classes(table, monday, week)
         else:
             table, semester_id, monday = await timetable_data(context, page, base, root=root)
             metadata["semester_id"] = semester_id

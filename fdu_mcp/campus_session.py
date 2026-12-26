@@ -41,7 +41,7 @@ async def read(root, request, reader, *, start_direct=False):
     if cookies or start_direct:
         try:
             client = await http_session.new_context(
-                storage_state={"cookies": cookies, "origins": []}, user_agent="Mozilla/5.0",
+                storage_state={"cookies": cookies, "origins": []}, user_agent="Mozilla/5.0", scope=("campus", root),
             )
         except browser.BrowserError:
             client = None

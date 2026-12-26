@@ -52,22 +52,21 @@ TOOLS = {
     "fudan_forum_messages": {},
     "fudan_forum_my": {},
     "fudan_forum_course_reviews": {"keyword": "高等数学"},
-    "fudan_forum_reply": {"hole_id": 123, "content": "虚构回复", "confirm": False},
+    "fudan_forum_reply": {"hole_id": 123, "content": "虚构回复"},
     "fudan_library_seats": {"day": "2042-09-08"},
     "fudan_library_book_seat": {
         "day": "2042-09-08", "area_id": "101", "start_time": "09:00", "end_time": "12:00",
-        "seat": "001", "confirm": False,
+        "seat": "001",
     },
     "fudan_dorm_electricity": {},
     "fudan_bus_schedule": {},
-    "fudan_ehall_apps": {},
     "fudan_venue_availability": {"day": "2042-09-08"},
     "fudan_venue_book": {
         "day": "2042-09-08", "venue_id": "938", "start_time": "08:00", "end_time": "09:00",
-        "phone": "13800138000", "confirm": False,
+        "phone": "13800138000",
     },
     "fudan_venue_my_bookings": {"size": 10},
-    "fudan_venue_cancel": {"appointment_id": "981155", "confirm": False},
+    "fudan_venue_cancel": {"appointment_id": "981155"},
 }
 
 
@@ -80,17 +79,15 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
             (["--read-only", "--module", "campus", "--module", "forum"],
              {"fudan_classroom_availability", "fudan_library_seats", "fudan_library_occupancy",
               "fudan_canteen_crowd", "fudan_dorm_electricity", "fudan_bus_schedule",
-              "fudan_ehall_apps", "fudan_venue_availability", "fudan_venue_my_bookings",
+              "fudan_venue_availability", "fudan_venue_my_bookings",
               "fudan_forum_latest", "fudan_forum_search", "fudan_forum_thread",
               "fudan_forum_messages", "fudan_forum_my", "fudan_forum_course_reviews",
               "fudan_venue_grab_status"}),
-            (["--module", "mail"], {"fudan_student_inbox", "fudan_student_mail_read"}),
-            (["--module", "mail", "--student-mail-send"], {"fudan_student_mail_send"}),
             (["--read-only", "--module", "ecard"], {"fudan_ecard"}),
             (["--read-only", "--module", "campus", "--ecard"],
              {"fudan_classroom_availability", "fudan_library_seats", "fudan_library_occupancy",
               "fudan_canteen_crowd", "fudan_dorm_electricity", "fudan_bus_schedule",
-              "fudan_ehall_apps", "fudan_venue_availability", "fudan_venue_my_bookings",
+              "fudan_venue_availability", "fudan_venue_my_bookings",
               "fudan_venue_grab_status", "fudan_ecard"}),
         )
         with tempfile.TemporaryDirectory() as temp:
@@ -100,18 +97,15 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
                         await session.initialize()
                         tools = (await session.list_tools()).tools
-                        self.assertEqual({tool.name for tool in tools}, expected)
+                        self.assertEqual({tool.name for tool in tools if tool.name != "fudan_system_status"}, expected)
 
-    async def test_read_only_mail_mode_does_not_register_any_write_tools(self):
+    async def test_read_only_mode_does_not_register_any_write_tools(self):
         with tempfile.TemporaryDirectory() as temp:
             params = StdioServerParameters(command=sys.executable,
-                                           args=["-c", START, temp, "--read-only", "--student-mail"])
+                                           args=["-c", START, temp, "--read-only"])
             async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                self.assertIn("fudan_student_inbox", tools)
-                self.assertIn("fudan_student_mail_read", tools)
-                self.assertNotIn("fudan_student_mail_send", tools)
                 self.assertNotIn("fudan_library_book_seat", tools)
                 self.assertTrue(all(tool.annotations.readOnlyHint for tool in tools.values()))
 
@@ -121,7 +115,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
 from fdu_mcp import library
 original_query = library.query
 async def query(request):
-    if request.confirm and request.any_seat and request.seat is None:
+    if request.any_seat and request.seat is None:
         assert (request.area_id, request.day, request.start_time, request.end_time) == (
             "101", "2042-09-08", "09:00", "12:00")
         return library.Result(status="ok", message="fixture", booked_seat="002")
@@ -177,11 +171,14 @@ from fdu_mcp.__main__ import main
                     self.assertEqual((await session.list_resources()).resources, [])
                     self.assertEqual((await session.list_prompts()).prompts, [])
                     listed = await session.list_tools()
-                    self.assertEqual({tool.name for tool in listed.tools},
+                    self.assertEqual({tool.name for tool in listed.tools if tool.name != "fudan_system_status"},
                                      TOOLS.keys() | GRAB_TOOLS | {
                                          "fudan_jw_notices", "fudan_library_occupancy",
                                          "fudan_school_notices"})
                     for tool in listed.tools:
+                        if tool.name == "fudan_system_status":
+                            self.assertTrue(tool.annotations.readOnlyHint)
+                            continue
                         booking = tool.name in {"fudan_library_book_seat", "fudan_venue_book",
                                                 "fudan_venue_cancel", "fudan_forum_reply",
                                                 "fudan_venue_grab_schedule",

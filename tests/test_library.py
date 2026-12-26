@@ -63,7 +63,7 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             {"name": "004", "status": 1, "in_label": 1},
         ]
         req = live.LibraryQuery(source="library", day=DAY, area_id="101", start_time="09:00",
-                                end_time="12:00", any_seat=True, confirm=True)
+                                end_time="12:00", any_seat=True)
         page = object()
         for outcome in ("ok", "unavailable", "booking_unknown"):
             with self.subTest(outcome=outcome):
@@ -81,8 +81,8 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
                 submit.assert_awaited_once()
                 actual_page, actual_req, slot = submit.await_args.args
                 self.assertIs(actual_page, page)
-                self.assertEqual((actual_req.area_id, actual_req.day, actual_req.seat, actual_req.confirm),
-                                 ("101", DAY, "002", True))
+                self.assertEqual((actual_req.area_id, actual_req.day, actual_req.seat),
+                                 ("101", DAY, "002"))
                 self.assertFalse(actual_req.any_seat)
                 self.assertEqual((slot.starts_at.strftime("%H:%M"), slot.ends_at.strftime("%H:%M")),
                                  ("09:00", "12:00"))
@@ -92,7 +92,7 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_named_booking_does_not_fall_back_to_other_seat(self):
         req = live.LibraryQuery(source="library", day=DAY, area_id="101", start_time="09:00",
-                                end_time="12:00", seat="001", confirm=True)
+                                end_time="12:00", seat="001")
         area = library.Area(id="101", room="示例阅览室")
         slots = [{"day": DAY, "times": [
             {"id": 2, "start": "09:00:00", "end": "12:00:00", "status": 1},
@@ -107,7 +107,7 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_any_seat_no_availability_does_not_submit(self):
         req = live.LibraryQuery(source="library", day=DAY, area_id="101", start_time="09:00",
-                                end_time="12:00", any_seat=True, confirm=True)
+                                end_time="12:00", any_seat=True)
         area = library.Area(id="101", room="示例阅览室")
         slots = [{"day": DAY, "times": [
             {"id": 2, "start": "09:00:00", "end": "12:00:00", "status": 1},
@@ -149,12 +149,12 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_booking_relay_eof_does_not_retry(self):
         request = live.LibraryQuery(source="library", day=DAY, area_id="101", start_time="09:00",
-                                    end_time="12:00", any_seat=True, confirm=True)
+                                    end_time="12:00", any_seat=True)
         reader = AsyncMock()
         reader.readline.return_value = b""
         writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
         with patch.object(live.sys, "platform", "linux"), \
-             patch.object(live.asyncio, "open_unix_connection", AsyncMock(return_value=(reader, writer))), \
+             patch.object(live.asyncio, "open_unix_connection", AsyncMock(return_value=(reader, writer)), create=True), \
              patch.object(library.browser, "profile_lock") as lock:
             result = await library.query(request)
         self.assertEqual(result.status, "booking_unknown")

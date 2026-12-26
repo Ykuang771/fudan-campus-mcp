@@ -36,24 +36,6 @@ class BookingOutcomeTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(venue.RateLimited):
             grab._before_submit()
 
-    async def test_rate_limit_during_calibration_stops_remaining_batch(self):
-        with (patch.object(grab, "_pace_post", new_callable=AsyncMock),
-              patch.object(grab, "_fast_book", side_effect=venue.RateLimited) as post):
-            await grab._calibrate(None, self.prep, 0, grab.time.time() + 30)
-        post.assert_awaited_once()
-        with self.assertRaises(venue.RateLimited):
-            grab._before_submit()
-
-    async def test_unknown_calibration_checks_once_and_never_sends_second_probe(self):
-        with (patch.object(grab, "_pace_post", new_callable=AsyncMock),
-              patch.object(grab, "_fast_book", return_value=("booking_unknown", "", "")) as post,
-              patch.object(venue, "list_appointments", return_value=[]) as records):
-            await grab._calibrate(None, self.prep, 0, grab.time.time() + 30)
-        post.assert_awaited_once()
-        records.assert_awaited_once()
-        self.assertEqual(grab.overview(self.task.id).tasks[0].status, "unknown")
-        self.assertEqual(grab.claim_tasks({self.task.id}), [])
-
     async def test_unknown_first_submit_with_exact_record_confirms_goal_without_retry(self):
         record = venue.Appointment(id="1", venue=self.target.name, status="已预约",
                                    periods=[venue.Period(detail_id=1, date=self.task.day,
@@ -102,12 +84,3 @@ class BookingOutcomeTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(venue.RateLimited):
             await grab.browser_rtt(page)
         page.evaluate.assert_awaited_once()
-
-    async def test_normal_calibration_still_uses_two_definitive_samples(self):
-        with (patch.object(grab, "_pace_post", new_callable=AsyncMock),
-              patch.object(grab.asyncio, "sleep", new_callable=AsyncMock),
-              patch.object(grab, "_fast_book", return_value=("rejected", "未放号", "")) as post,
-              patch.object(venue, "list_appointments") as records):
-            await grab._calibrate(None, self.prep, 0, grab.time.time() + 30)
-        self.assertEqual(post.await_count, 2)
-        records.assert_not_called()

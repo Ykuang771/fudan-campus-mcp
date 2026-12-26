@@ -271,7 +271,11 @@ async def course_module_files(request, operation, keyword: str | None) -> Result
     seen: set[str] = set()
     needle = keyword.casefold() if keyword else None
 
+    start = (operation.page - 1) * operation.size
+    stop = start + operation.size
     for module in modules:
+        if len(seen) > stop:
+            break
         if module.get("published") is False:
             continue
         module_name = module.get("name")
@@ -300,6 +304,10 @@ async def course_module_files(request, operation, keyword: str | None) -> Result
             ):
                 continue
             seen.add(file_id)
+            if len(seen) > stop:
+                break
+            if len(seen) <= start:
+                continue
             collected.append(Item(
                 id=file_id,
                 course_id=course_id,
@@ -309,9 +317,8 @@ async def course_module_files(request, operation, keyword: str | None) -> Result
                 kind="file",
             ))
 
-    start = (operation.page - 1) * operation.size
-    page_items = collected[start:start + operation.size]
-    has_more = start + operation.size < len(collected)
+    page_items = collected
+    has_more = len(seen) > stop
     return Result(
         status="ok" if page_items else "empty",
         message="该课程未直接开放文件目录，已从课程单元（Modules）读取课件列表。" if page_items else "此页没有可见的匹配课件。",
@@ -656,7 +663,9 @@ async def query(operation):
                         try:
                             result = await read(request, operation)
                             state = await request.storage_state()
-                            save_private_json(path, {"cookies": canvas_cookies(state["cookies"]), "origins": []})
+                            updated = canvas_cookies(state["cookies"])
+                            if updated and updated != snapshot.get("cookies"):
+                                save_private_json(path, {"cookies": updated, "origins": []})
                             return result
                         finally:
                             await request.dispose()

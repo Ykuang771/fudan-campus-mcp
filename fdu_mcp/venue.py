@@ -1,14 +1,7 @@
 """体育场馆查询与预约（booking.fudan.edu.cn，专题 48）。
 
-站点前面是瑞数 WAF：直接发的请求一律 412。本模块支持两种通道：
-
-* **轻量 HTTP 通道（``ruishu.RuiShuSession`` / ``HttpPage``）**：用 Node.js ``vm``
-  配合极简补环境（``ruishu_env.js``，移植自 DanXi-swift PR #647）同步求解 412 ``$_ts``
-  质询 Cookie，随后直连 ``httpx`` 发起读写。实测 POST（``launch`` / ``appointment-cancel``）
-  不需要动态 URL 后缀，但必须携带匹配的 ``Origin`` 和 ``Referer``（否则回空 400）；
-* **持久化浏览器通道（默认 CLI/MCP 回退）**：读写都在已登录持久化浏览器的预约页里发起，
-  GET 用页面内 ``fetch``，POST 用页面内 ``XMLHttpRequest`` + ``FormData``；浏览器带
-  ``--disable-blink-features=AutomationControlled`` 且 UA 不含 ``HeadlessChrome``。
+先验证独立 API 会话，再尝试浏览器内已登录的请求上下文，最后使用网页。
+只有写入前可以切换通道。收到限流后停止。
 
 接口来自 ehall / fdu-cli 两个参考实现：
   场馆   GET  /reservation/api/topic/resource-list?id=48&pageSize=200
@@ -17,6 +10,8 @@
   登录态 GET  /reservation/site/appointment/appointment-list?p=1&pageSize=1&type=0
 """
 import json
+import time
+from contextlib import asynccontextmanager, suppress
 import logging
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Literal, TypeVar
@@ -140,6 +135,7 @@ class Result(BaseModel):
     courts: list[Court] | None = None
     slots: list[Slot] | None = None
     slot: Slot | None = None
+    transport: str | None = None
     booked: bool | None = None
     reservation: dict[str, Any] | None = None
     appointments: list[Appointment] | None = None
@@ -449,9 +445,9 @@ async def page_post(page, path: str, fields: dict[str, str]) -> str:
 
 
 class HttpPage:
-    """Adapt a ``ruishu.RuiShuSession`` to the ``page.evaluate`` contract used above."""
+    """Adapt HTTP requests to the page contract."""
 
-    def __init__(self, session: ruishu.RuiShuSession):
+    def __init__(self, session):
         self.session = session
 
     async def evaluate(self, script: str, argument: Any) -> list[Any]:
@@ -572,7 +568,7 @@ async def auth_state(page) -> str:
     status, text = outcome
     if status == 429:
         raise RateLimited()
-    if not isinstance(status, int) or status in (0, 400, 401, 403, 412):
+    if not isinstance(status, int) or not 200 <= status < 300:
         return "notready"
     try:
         payload = json.loads(text or "")
@@ -704,52 +700,144 @@ async def book(page, venue: Venue, slot: Slot, day: str, phone: str, *, before_s
 # ------------------------------------------------------------------------- entrypoint
 
 
+SESSION = "venue-session.json"
+
+
+async def remember_session(context, root):
+    """Save the normal Playwright session for this origin only."""
+    from .forum_vpn import save_private_json
+    with suppress(OSError, BrowserError, ValueError, TypeError):
+        cookies = [c for c in await context.cookies(ORIGIN + AUTH_PROBE)
+                   if c["domain"].lstrip(".") == HOST]
+        if cookies:
+            save_private_json(root / SESSION, {"saved": time.time(), "cookies": cookies})
+
+
+class SessionAPI:
+    """Ordinary Playwright HTTP requests with no redirects or automatic write retries."""
+    def __init__(self, api):
+        self.api = api
+        self.sent = False
+
+    async def get(self, path):
+        response = await self.api.get(ORIGIN + path, timeout=6000, max_redirects=0)
+        try:
+            return response.status, await response.text()
+        finally:
+            await response.dispose()
+
+    async def post(self, path, fields, *, timeout):
+        if path not in (LAUNCH_PATH, APPOINTMENT_CANCEL_PATH):
+            raise ValueError("unexpected booking endpoint")
+        self.sent = True
+        try:
+            response = await self.api.post(ORIGIN + path, multipart=fields,
+                                           headers={"Origin": ORIGIN, "Referer": HOME},
+                                           max_redirects=0, timeout=int(timeout*1000))
+            try:
+                if response.status == 429:
+                    raise RateLimited()
+                if not response.ok:
+                    raise BookingUnknown()
+                return response.status, await response.text()
+            finally:
+                await response.dispose()
+        except (BrowserError, OSError) as exc:
+            raise BookingUnknown() from exc
+
+
+async def authenticated_api(api):
+    candidate = HttpPage(SessionAPI(api))
+    if await auth_state(candidate) == "ok":
+        return candidate
+    return None
+
+
+@asynccontextmanager
+async def lightweight(root):
+    """Reuse only authenticated sessions, never fall back after dispatch."""
+    from contextlib import AsyncExitStack
+    from playwright.async_api import async_playwright
+    async with AsyncExitStack() as stack:
+        page = None
+        try:
+            state = json.loads((root / SESSION).read_text(encoding="utf8"))
+            if 0 <= time.time() - state["saved"] < 86400:
+                cookies = [c for c in state["cookies"] if c["domain"].lstrip(".") == HOST]
+                if cookies:
+                    pw = await stack.enter_async_context(async_playwright())
+                    api = await pw.request.new_context(user_agent=CHROME_UA, storage_state={"cookies": cookies, "origins": []})
+                    stack.push_async_callback(api.dispose)
+                    page = await authenticated_api(api)
+                    if page is None:
+                        (root / SESSION).unlink(missing_ok=True)
+        except (BrowserError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        if page is None:
+            await stack.aclose()
+        yield page
+
+
+async def operate(page, request):
+    if request.operation == "bookings":
+        appointments = await list_appointments(page, size=request.size)
+        return Result(status="ok" if appointments else "empty", appointments=appointments,
+                      message="当前预约记录。" if appointments else "没有预约记录。",
+                      fetched_at=datetime.now(TZ))
+    if request.operation == "cancel":
+        return await cancel(page, request.appointment_id or "")
+    if request.venue_id is None:
+        venues = await list_venues(page)
+        if request.venue_name:
+            words = [word for word in request.venue_name.split() if word]
+            venues = [venue for venue in venues if all(word in venue.name for word in words)]
+        return Result(status="ok" if venues else "empty", venues=venues,
+                      message="体育场馆列表。" if venues else "没有匹配的场馆。",
+                      fetched_at=datetime.now(TZ))
+    venue = Venue(id=request.venue_id, name=request.venue_id)
+    try:
+        known = await list_venues(page)
+    except RateLimited:
+        raise
+    except SourceError:
+        known = []
+    venue = next((item for item in known if item.id == request.venue_id), venue)
+    courts, slots = await calendar(page, venue.id, request.day)
+    if request.operation == "availability" and request.start_time is None:
+        return Result(status="ok" if slots else "empty", venue=venue, courts=courts, slots=slots,
+                      message="当天各时段的空余场地。" if slots else "该场馆当天没有时段。",
+                      fetched_at=datetime.now(TZ))
+    matches = [slot for slot in slots
+               if (slot.starts_at.strftime("%H:%M"), slot.ends_at.strftime("%H:%M"))
+               == (request.start_time, request.end_time)]
+    chosen = matches[0] if len(matches) == 1 else None
+    if chosen is None or not chosen.bookable:
+        return Result(status="unavailable", venue=venue, courts=courts, slots=slots,
+                      message="该时段没有空闲场地。", fetched_at=datetime.now(TZ))
+    if request.operation == "availability":
+        return Result(status="ok", venue=venue, courts=courts, slots=slots, slot=chosen,
+                      message=f"该时段有 {chosen.free_count} 片空闲。", fetched_at=datetime.now(TZ))
+    result = await book(page, venue, chosen, request.day, request.phone or "")
+    return result.model_copy(update={"courts": courts, "fetched_at": datetime.now(TZ)})
+
+
 async def read_in_browser(context, root, request: live.VenueQuery) -> Result:
     page = await context.new_page()
     try:
-        await ready(page, context, root)
-        if request.operation == "bookings":
-            appointments = await list_appointments(page, size=request.size)
-            return Result(status="ok" if appointments else "empty", appointments=appointments,
-                          message="当前预约记录。" if appointments else "没有预约记录。",
-                          fetched_at=datetime.now(TZ))
-        if request.operation == "cancel":
-            return await cancel(page, request.appointment_id or "")
-        if request.venue_id is None:
-            venues = await list_venues(page)
-            if request.venue_name:
-                words = [word for word in request.venue_name.split() if word]
-                venues = [venue for venue in venues if all(word in venue.name for word in words)]
-            return Result(status="ok" if venues else "empty", venues=venues,
-                          message="体育场馆列表。" if venues else "没有匹配的场馆。",
-                          fetched_at=datetime.now(TZ))
-        venue = Venue(id=request.venue_id, name=request.venue_id)
-        try:
-            known = await list_venues(page)
-        except SourceError:
-            known = []
-        venue = next((item for item in known if item.id == request.venue_id), venue)
-        courts, slots = await calendar(page, venue.id, request.day)
-        if request.operation == "availability" and request.start_time is None:
-            return Result(status="ok" if slots else "empty", venue=venue, courts=courts, slots=slots,
-                          message="当天各时段的空余场地。" if slots else "该场馆当天没有时段。",
-                          fetched_at=datetime.now(TZ))
-        matches = [slot for slot in slots
-                   if (slot.starts_at.strftime("%H:%M"), slot.ends_at.strftime("%H:%M"))
-                   == (request.start_time, request.end_time)]
-        chosen = matches[0] if len(matches) == 1 else None
-        if chosen is None or not chosen.bookable:
-            return Result(status="unavailable", venue=venue, courts=courts, slots=slots,
-                          message="该时段没有空闲场地。", fetched_at=datetime.now(TZ))
-        if request.operation == "availability":
-            return Result(status="ok", venue=venue, courts=courts, slots=slots, slot=chosen,
-                          message=f"该时段有 {chosen.free_count} 片空闲。", fetched_at=datetime.now(TZ))
-        result = await book(page, venue, chosen, request.day, request.phone or "")
-        return result.model_copy(update={"courts": courts, "fetched_at": datetime.now(TZ)})
+        api = await authenticated_api(context.request) if hasattr(context, "request") else None
+        if not api:
+            await ready(page, context, root)
+            api = await authenticated_api(context.request) if hasattr(context, "request") else None
+        await remember_session(context, root)
+        result = await operate(api or page, request)
+        result.transport = "browser_http" if api else "browser"
+        return result
+    except BookingUnknown:
+        return Result(status="booking_unknown", message="请先核对学校订单，未重复提交。")
     except SourceError as error:
         return Result(status=error.status, message=str(error))
     except (BrowserError, OSError, TimeoutError, ValueError):
-        if request.operation == "book":
+        if request.operation in ("book", "cancel"):
             return Result(status="booking_unknown", message="无法确认提交结果。请先到预约系统核对。")
         return Result(status="request_failed", message="预约系统连接失败或超时。")
     finally:
@@ -760,6 +848,9 @@ async def read_in_browser(context, root, request: live.VenueQuery) -> Result:
 
 
 async def query(request: live.VenueQuery) -> Result:
+    writing = request.operation in ("book", "cancel")
+    if request.start_time and request.end_time and (not request.venue_id or request.start_time >= request.end_time):
+        return Result(status="invalid_input", message="请指定场馆 ID，且结束时刻须晚于开始时刻。")
     try:
         datetime.fromisoformat(request.day)
     except ValueError:
@@ -775,12 +866,24 @@ async def query(request: live.VenueQuery) -> Result:
     elif (request.start_time is None) != (request.end_time is None):
         return Result(status="invalid_input", message="请同时提供起止时刻，或都不提供以列出时段。")
     try:
-        active = await live.relay(browser.state_dir(), request, Result)
+        active = await live.relay(browser.state_dir(), request, Result, require_reply=writing)
         if active is not None:
             return active
         with browser.profile_lock() as root:
             if not (root / "chromium").exists():
                 raise login_required()
+            async with lightweight(root) as page:
+                if page is not None:
+                    try:
+                        result = await operate(page, request)
+                        result.transport = "http"
+                        return result
+                    except RateLimited:
+                        raise
+                    except (SourceError, BookingUnknown, BrowserError, httpx.HTTPError, OSError, ValueError):
+                        if page.session.sent:
+                            return Result(status="booking_unknown", transport="http",
+                                          message="提交结果不明，请核对订单；未重发。")
             async with browser.browser(root, user_agent=CHROME_UA, extra_args=WAF_ARGS, reusable=True) as context:
                 result = await read_in_browser(context, root, request)
             if result.status in {"login_required", "request_failed"}:
@@ -791,6 +894,6 @@ async def query(request: live.VenueQuery) -> Result:
         return Result(status=error.status, message=str(error))
     except (BrowserError, OSError, TimeoutError, ValueError):
         await browser.discard_pooled_browser()
-        if request.operation == "book":
+        if request.operation in ("book", "cancel"):
             return Result(status="booking_unknown", message="无法确认处理结果。请先检查预约记录。")
         return Result(status="request_failed", message="预约系统连接失败或超时。")

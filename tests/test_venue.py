@@ -183,22 +183,22 @@ class RequestTest(unittest.IsolatedAsyncioTestCase):
 
 class GatingTest(unittest.IsolatedAsyncioTestCase):
     async def test_book_allows_direct_submit_without_confirm_flag(self):
-        self.assertTrue(live.VenueQuery(
+        self.assertNotIn("confirm", live.VenueQuery(
             source="venue", operation="book", day=DAY, venue_id="938",
             start_time="08:00", end_time="09:00", phone="13800138000",
-        ).confirm)
+        ).model_dump())
 
     async def test_book_needs_a_phone(self):
         result = await venue.query(live.VenueQuery(
             source="venue", operation="book", day=DAY, venue_id="938",
-            start_time="08:00", end_time="09:00", confirm=True,
+            start_time="08:00", end_time="09:00",
         ))
         self.assertEqual(result.status, "invalid_input")
 
     async def test_book_needs_a_window(self):
         result = await venue.query(live.VenueQuery(
             source="venue", operation="book", day=DAY, venue_id="938",
-            phone="13800138000", confirm=True,
+            phone="13800138000",
         ))
         self.assertEqual(result.status, "invalid_input")
 
@@ -211,13 +211,13 @@ class GatingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "invalid_input")
 
     async def test_cancel_allows_direct_submit_without_confirm_flag(self):
-        self.assertTrue(live.VenueQuery(
+        self.assertNotIn("confirm", live.VenueQuery(
             source="venue", operation="cancel", day=DAY, appointment_id="981155",
-        ).confirm)
+        ).model_dump())
 
     async def test_cancel_needs_an_appointment_id(self):
         result = await venue.query(live.VenueQuery(
-            source="venue", operation="cancel", day=DAY, confirm=True,
+            source="venue", operation="cancel", day=DAY,
         ))
         self.assertEqual(result.status, "invalid_input")
 

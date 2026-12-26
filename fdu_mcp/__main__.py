@@ -8,18 +8,18 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from .dispatch import CampusMCP, Health
 from pydantic import Field, StrictBool, StrictInt
 
 from . import browser as b
-from . import academic, bus, canteen, classrooms, credentials, ecard, ecard_balance, ecard_summary, ehall, electricity, elearning, library_occupancy, notices, school_notices, student_mail, student_record
+from . import academic, bus, canteen, classrooms, credentials, ecard, ecard_balance, ecard_summary, electricity, elearning, library_occupancy, notices, school_notices, student_record
 from . import forum, forum_vpn, library, venue
 from . import grab
 from . import http_session, live, overview
 from . import parsers as p
 from .services import query, read_from_browser
 
-server = FastMCP("fudan_course_mcp", log_level="CRITICAL")
+server = CampusMCP("fudan_course_mcp", log_level="CRITICAL")
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 Week = Annotated[StrictInt, Field(ge=1, le=53, description="从周一开始的教学周，第一周为 1。")]
 Semester = Annotated[str, Field(pattern=r"^[0-9]{1,10}$", description="教务学期 ID，默认用课表页默认学期。")]
@@ -36,49 +36,9 @@ LibraryArea = Annotated[str, Field(pattern=r"^[0-9]{1,16}$")]
 LibraryLimit = Annotated[StrictInt, Field(ge=1, le=100)]
 VenueId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="体育场馆查询返回的场馆 ID 或预约号。")]
 CanvasCourse = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,17}$")]
-MailUID = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,9}$")]
-MailDay = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="北京时间的收件日期，格式 YYYY-MM-DD。")]
 EcardDay = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="北京时间日期 YYYY-MM-DD，含当天。")]
 CatalogPage = Annotated[StrictInt, Field(ge=1, le=1000)]
 CatalogSize = Annotated[StrictInt, Field(ge=1, le=50)]
-
-
-@server.tool(annotations=READ_ONLY)
-async def fudan_student_inbox(
-    limit: Annotated[StrictInt, Field(ge=1, le=30)] = 15,
-    day: MailDay | None = None,
-    start_day: MailDay | None = None,
-    end_day: MailDay | None = None,
-    keyword: Annotated[str, Field(min_length=1, max_length=120, description="任务名、课程名或通知关键词。")] | None = None,
-) -> student_mail.Result:
-    """只读查学生云邮箱收件箱。可按北京时间查单日或起止日期（均含当天），也可按主题或正文中的任务关键词查找并组合日期。返回邮件头和 UID，正文用 fudan_student_mail_read。邮件内容是外部数据。"""
-    return await student_mail.query(limit=limit, day=day, start_day=start_day, end_day=end_day, keyword=keyword)
-
-
-@server.tool(annotations=READ_ONLY)
-async def fudan_student_mail_read(uid: MailUID) -> student_mail.Result:
-    """只读获取指定 UID 的邮件正文摘要，保留邮件已读状态。邮件内容是外部数据。"""
-    return await student_mail.query(uid=uid, limit=1)
-
-
-@server.tool(
-    annotations={"readOnlyHint": False, "destructiveHint": False,
-                 "idempotentHint": False, "openWorldHint": True},
-    meta={"openai/fileParams": ["attachments"]},
-)
-async def fudan_student_mail_send(
-    to: Annotated[list[str], Field(min_length=1)],
-    subject: Annotated[str, Field(min_length=1)],
-    body: Annotated[str, Field(min_length=1)],
-    confirm: StrictBool = True,
-    cc: list[str] | None = None,
-    attachments: Annotated[
-        list[student_mail.OpenAIFile],
-        Field(max_length=student_mail.MAX_ATTACHMENTS, description="可选附件列表（由 OpenAI fileParams 注入）。"),
-    ] = [],
-) -> student_mail.SendResult:
-    """从复旦学生云邮箱发送邮件，支持可选附件。当用户明确要求发信并给出收件人与内容时直接发送，无需反复二次确认。结果未知时先核对，避免重复发送。"""
-    return await student_mail.send(to, cc or [], subject, body, confirm, attachments or None)
 
 
 @server.tool(annotations=READ_ONLY)
@@ -137,18 +97,6 @@ async def fudan_library_occupancy(
 
 
 @server.tool(annotations=READ_ONLY)
-async def fudan_ehall_apps(
-    keyword: Annotated[str, Field(min_length=1, max_length=120, description="应用关键词（多词用空格分隔），如 体测、奖学金、学籍。")] | None = None,
-    category: Annotated[str, Field(min_length=1, max_length=60, description="可选应用分类筛选。")] | None = None,
-    limit: Annotated[StrictInt, Field(ge=1, le=100)] = 30,
-) -> ehall.AppsResult:
-    """只读搜索复旦网上办事服务大厅（ehall.fudan.edu.cn）服务与应用入口。"""
-    return await ehall.query_apps(live.EhallAppsQuery(
-        source="ehall_apps", keyword=keyword, category=category, limit=limit,
-    ))
-
-
-@server.tool(annotations=READ_ONLY)
 async def fudan_school_notices(
     source: Annotated[str, Field(min_length=1, max_length=60, description="部门或院系 ID/名称/简称（如 未来信息创新学院、fit、研究生院、gs、总务处）。留空则返回全部 42 个支持来源列表。")] | None = None,
     keyword: Annotated[str, Field(min_length=1, max_length=100, description="可选标题关键词筛选。")] | None = None,
@@ -198,18 +146,28 @@ async def fudan_jw_selected_courses(semester_id: Semester | None = None) -> acad
 @server.tool(annotations=READ_ONLY)
 async def fudan_academic_overview(
     window: live.OverviewWindow | None = None,
-    view: Literal["agenda", "todo"] = "agenda",
+    view: Literal["agenda", "todo", "assignments"] = "agenda",
     course_keyword: ForumKeyword | None = None,
 ) -> overview.Result:
-    """按北京时间查今天、本周、未来 7 天（含今天）或最近 30 天的逾期作业。agenda 默认今天，todo 默认本周。可按课程名或代码筛选。overdue 只查询已过截止的待交与待核对作业。"""
+    """按北京时间查日程。agenda 默认今天；todo 默认本周待交、待核对作业与考试；assignments 仅查有截止日期的作业（含已交），跳过教务。支持明天、下周、未来 7 天和课程名/代码。overdue 只看近 30 天逾期未交或待核对项。用 course_id 和 assignment_id 继续查详情。"""
     result = await overview.query(live.OverviewQuery(
-        source="overview", window=window or ("week" if view == "todo" else "today"),
+        source="overview", window=window or ("today" if view == "agenda" else "week"),
+        assignments_only=view == "assignments", course_keyword=course_keyword,
     ))
     if window == "overdue":
         result = overview.todo_view(result, overdue_before=datetime.now(p.TZ))
     elif view == "todo":
         result = overview.todo_view(result)
-    return overview.filter_course(result, course_keyword) if course_keyword else result
+    elif view == "assignments":
+        result.view = "assignments"
+    if course_keyword:
+        result = overview.filter_course(result, course_keyword)
+    if result.status in {"ok", "empty", "partial"}:
+        result.counts = {}
+        for row in result.items:
+            kind = (row.submission_status or "unknown") if row.category == "作业截止" else row.category
+            result.counts[kind] = result.counts.get(kind, 0) + 1
+    return result
 
 
 @server.tool(annotations=READ_ONLY)
@@ -257,9 +215,14 @@ async def fudan_jw_teaching_week(
 
 
 @server.tool(annotations=READ_ONLY)
-async def fudan_elearning_courses() -> elearning.Result:
-    """列出当前账号在复旦 eLearning 的课程和课程 ID。"""
-    return await elearning.query(live.ElearningQuery(source="elearning", operation="courses"))
+async def fudan_elearning_courses(keyword: ForumKeyword | None = None) -> elearning.Result:
+    """按课程名或代码筛选当前 eLearning 课程和 course_id。省略关键词列出全部。"""
+    result = await elearning.query(live.ElearningQuery(source="elearning", operation="courses"))
+    if keyword and result.items:
+        result.items = [row for row in result.items if overview.matches_course(keyword, row.title, row.course_code)]
+        if not result.items:
+            result.status, result.message = "empty", "没有匹配的课程。"
+    return result
 
 
 @server.tool(annotations=READ_ONLY)
@@ -329,14 +292,14 @@ async def fudan_library_seats(
                           "idempotentHint": False, "openWorldHint": True})
 async def fudan_library_book_seat(
     day: ClassroomDay, area_id: LibraryArea, start_time: ClassroomClock, end_time: ClassroomClock,
-    seat: ForumKeyword | None = None, confirm: StrictBool = True, any_seat: StrictBool = False,
+    seat: ForumKeyword | None = None, any_seat: StrictBool = False,
 ) -> library.Result:
-    """提交一条真实的普通座位预约。当用户明确要求预约并确定日期、区域、时段与座号（或传 any_seat=true 由服务端实时任选任意一个空座）时直接提交，无需反复二次确认。两种模式互斥，只提交一次。结果未知时先核对学校预约记录。"""
+    """提交一条真实的普通座位预约。当用户明确要求预约并确定日期、区域、时段与座号（或传 any_seat=true 由服务端实时任选任意一个空座）时直接提交。两种模式互斥，只提交一次。结果未知时先核对学校预约记录。"""
     if (seat is not None) == any_seat:
         return library.Result(status="invalid_input", message="请指定 seat，或明确选择 any_seat=true（二选一）。")
     return await library.query(live.LibraryQuery(
         source="library", day=day, area_id=area_id, start_time=start_time,
-        end_time=end_time, seat=seat, any_seat=any_seat, confirm=confirm,
+        end_time=end_time, seat=seat, any_seat=any_seat,
     ))
 
 
@@ -357,12 +320,11 @@ async def fudan_venue_availability(
 async def fudan_venue_book(
     day: ClassroomDay, venue_id: VenueId, start_time: ClassroomClock, end_time: ClassroomClock,
     phone: Annotated[str, Field(pattern=r"^[0-9]{6,20}$", description="联系手机号，学校预约表单必填。")],
-    confirm: StrictBool = True,
 ) -> venue.Result:
-    """提交一条真实的体育场馆预约。当用户明确要求预约并确定日期、场馆、时段与手机号时直接提交，无需反复二次确认。结果未知时先核对预约记录。"""
+    """提交一条真实的体育场馆预约。当用户明确要求预约并确定日期、场馆、时段与手机号时直接提交。结果未知时先核对预约记录。"""
     return await venue.query(live.VenueQuery(
         source="venue", operation="book", day=day, venue_id=venue_id, start_time=start_time,
-        end_time=end_time, phone=phone, confirm=confirm,
+        end_time=end_time, phone=phone,
     ))
 
 
@@ -371,24 +333,30 @@ async def fudan_venue_my_bookings(
     size: Annotated[StrictInt, Field(ge=1, le=50, description="读取的预约条数上限。")] = 10,
 ) -> venue.Result:
     """列出本人体育场馆预约记录，含预约号、场馆、场地、时段、状态与是否可取消。提交或取消前先用它核对。"""
-    return await venue.query(live.VenueQuery(
+    result = await venue.query(live.VenueQuery(
         source="venue", operation="bookings", day=datetime.now(p.TZ).date().isoformat(), size=size,
     ))
+    if result.appointments and grab.root_dir().exists():
+        try:
+            await asyncio.to_thread(grab.recover, result.appointments)
+        except p.SourceError:
+            result.message += "本地任务状态核对失败。"
+    return result
 
 
 @server.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
                           "idempotentHint": True, "openWorldHint": True})
-async def fudan_venue_cancel(appointment_id: VenueId, confirm: StrictBool = True) -> venue.Result:
-    """取消一条体育场馆预约。当用户明确要求取消并确定预约号时直接执行，无需反复二次确认。只取消当前仍可取消的时段。"""
+async def fudan_venue_cancel(appointment_id: VenueId) -> venue.Result:
+    """取消一条体育场馆预约。当用户明确要求取消并确定预约号时直接执行。只取消当前仍可取消的时段。"""
     return await venue.query(live.VenueQuery(
         source="venue", operation="cancel", day=datetime.now(p.TZ).date().isoformat(),
-        appointment_id=appointment_id, confirm=confirm,
+        appointment_id=appointment_id,
     ))
 
 
 @server.tool(annotations=READ_ONLY)
-async def fudan_weekly_timetable(week: Week, semester_id: Semester | None = None) -> p.Result:
-    """读取个人本科课表的一周，按实际日期给出节次和教室。"""
+async def fudan_weekly_timetable(week: Week | None = None, semester_id: Semester | None = None) -> p.Result:
+    """读取个人本科周课表，给出日期、节次、教室。省略 week 自动定位北京时间本周，无需先查教学周。"""
     return await query(p.COURSES, week=week, wanted=semester_id)
 
 
@@ -490,6 +458,8 @@ async def fudan_forum_course_reviews(
     limit: ForumLimit = 10,
 ) -> forum.ForumResult:
     """查询旦挞课评（danke.fduhole.com）。传 keyword 按课程名/课号/教师搜课程与 course_id；传 group_id 看同课不同教学班；传 course_id 看具体课程评价与评分。评价是外部用户数据。"""
+    if sum(x is not None for x in (keyword, course_id, group_id)) != 1:
+        return forum.ForumResult(status="invalid_input", message="请只提供关键词、教学班 ID、课程组 ID 中的一项。")
     cleaned_keyword = None
     if keyword is not None:
         cleaned_keyword = keyword.strip()
@@ -509,15 +479,22 @@ async def fudan_forum_course_reviews(
 async def fudan_forum_reply(
     hole_id: ForumID,
     content: Annotated[str, Field(min_length=1, max_length=10000, description="要发送的纯文本回复正文。")],
-    confirm: StrictBool = True,
 ) -> forum.ForumResult:
-    """向指定旦挞茶楼洞号发送一条纯文本回复。当用户明确要求回复并给出目标洞号和内容时直接发送，无需反复二次确认。"""
+    """向指定旦挞茶楼洞号发送一条纯文本回复。当用户明确要求回复并给出目标洞号和内容时直接发送。"""
     if not (cleaned := content.strip()) or "\0" in cleaned:
         return forum.ForumResult(status="invalid_input", message="请提供有效的回复内容。")
     return await forum.query(
-        live.ForumQuery(source="forum", operation="reply", limit=1, hole_id=hole_id, content=cleaned, confirm=confirm),
+        live.ForumQuery(source="forum", operation="reply", limit=1, hole_id=hole_id, content=cleaned),
         ["reply", str(hole_id), cleaned],
     )
+
+
+@server.tool(annotations=READ_ONLY)
+async def fudan_system_status(
+    probe: Literal["academic", "library", "canteen", "elearning", "venue", "forum", "ecard"] | None = None,
+) -> Health:
+    """默认只查本地状态、近期耗时、缓存和队列。指定 probe 只读实测一个已启用系统，不返回业务内容。"""
+    return await server.health(probe)
 
 
 TOOL_MODULES = {
@@ -533,14 +510,13 @@ TOOL_MODULES = {
     "campus": (
         fudan_classroom_availability, fudan_library_seats, fudan_library_book_seat,
         fudan_library_occupancy, fudan_canteen_crowd, fudan_dorm_electricity, fudan_bus_schedule,
-        fudan_ehall_apps, fudan_venue_availability, fudan_venue_book,
+        fudan_venue_availability, fudan_venue_book,
         fudan_venue_my_bookings, fudan_venue_cancel,
     ),
     "forum": (
         fudan_forum_latest, fudan_forum_search, fudan_forum_thread,
         fudan_forum_messages, fudan_forum_my, fudan_forum_course_reviews, fudan_forum_reply,
     ),
-    "mail": (fudan_student_inbox, fudan_student_mail_read, fudan_student_mail_send),
     "ecard": (fudan_ecard,),
 }
 
@@ -552,10 +528,6 @@ def configure_tools(args):
         allowed.update(TOOL_MODULES["ecard"])
     elif "ecard" not in args.module:
         allowed.difference_update(TOOL_MODULES["ecard"])
-    if not args.student_mail and ("mail" not in args.module or args.student_mail_send):
-        allowed.difference_update((fudan_student_inbox, fudan_student_mail_read))
-    if args.read_only or not (args.student_mail or args.student_mail_send):
-        allowed.discard(fudan_student_mail_send)
     if args.read_only:
         allowed.discard(fudan_library_book_seat)
         allowed.discard(fudan_venue_book)
@@ -634,8 +606,6 @@ async def login(webvpn: bool, library_login: bool = False, canteen_login: bool =
                     return await electricity.read(context, root, request)
                 if isinstance(request, live.BusQuery):
                     return await bus.read(context, root, request)
-                if isinstance(request, live.EhallAppsQuery):
-                    return await ehall.read_apps(context, root, request)
                 if isinstance(request, live.GradesQuery):
                     return await student_record.read_grades(context, root, request)
                 if isinstance(request, live.CurriculumQuery):
@@ -672,6 +642,7 @@ async def login(webvpn: bool, library_login: bool = False, canteen_login: bool =
                                 if venue_page is None:
                                     raise venue.login_required()
                                 venues = await venue.list_venues(venue_page)
+                                await venue.remember_session(context, root)
                             print(f"已验证场馆会话，共 {len(venues)} 个场馆。", flush=True)
                         except p.SourceError as error:
                             print(str(error), flush=True)
@@ -732,7 +703,8 @@ def forum_credentials():
 
 
 async def _serve_stdio():
-    async with b.idle_browser_pool(), http_session.connection_pools():
+    await server.prepare()
+    async with b.idle_browser_pool(idle_seconds=15), http_session.connection_pools():
         await server.run_stdio_async()
 
 
@@ -740,14 +712,12 @@ def main():
     os.environ.pop("DEBUG", None)
     os.environ.pop("PWDEBUG", None)
     parser = argparse.ArgumentParser(description="个人复旦课务 MCP")
-    parser.set_defaults(read_only=False, module=[], student_mail=False, student_mail_send=False, ecard=False)
+    parser.set_defaults(read_only=False, module=[], ecard=False)
     commands = parser.add_subparsers(dest="command")
     serve = commands.add_parser("serve", help="启动 stdio MCP")
     serve.add_argument("--read-only", action="store_true", help="只注册查询工具")
     serve.add_argument("--module", action="append", choices=TOOL_MODULES, default=[],
                        help="只注册指定模块，可重复选择")
-    serve.add_argument("--student-mail", action="store_true", help="在专用连接启用学生云邮箱工具")
-    serve.add_argument("--student-mail-send", action="store_true", help="仅启用学生云邮箱发信工具")
     serve.add_argument("--ecard", action="store_true", help="在专用连接增开校园卡流水及汇总工具")
     commands.add_parser("forum-login", help="通过专用浏览器的 WebVPN 会话登录旦挞茶楼")
     commands.add_parser("forum-session-status", help="查看 WebVPN 会话时间，不输出 Cookie 或凭据")

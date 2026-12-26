@@ -106,8 +106,8 @@ class BrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_pooled_launch_releases_profile_first(self):
         (self.root / "chromium").mkdir()
-        pooled = SimpleNamespace(close=AsyncMock(), set_extra_http_headers=AsyncMock())
-        fresh = SimpleNamespace(close=AsyncMock(), set_extra_http_headers=AsyncMock())
+        pooled = SimpleNamespace(close=AsyncMock(), cookies=AsyncMock(return_value=[]), set_extra_http_headers=AsyncMock())
+        fresh = SimpleNamespace(close=AsyncMock(), cookies=AsyncMock(return_value=[]), set_extra_http_headers=AsyncMock())
         launch = AsyncMock(side_effect=[pooled, fresh])
         playwright = AsyncMock()
         playwright.__aenter__.return_value = SimpleNamespace(

@@ -27,3 +27,5 @@ webvpn-manual-login-required
 *-token.json
 .routes.tmp
 gateway-last-success.json
+exports/
+*.sqlite3*

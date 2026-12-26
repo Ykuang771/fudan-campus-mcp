@@ -317,6 +317,15 @@ async def read_in_browser(context, root, request):
 
 async def query(request):
     try:
+        date.fromisoformat(request.day)
+    except ValueError:
+        return ClassroomResult(status="invalid_input", message="日期不存在，请使用 YYYY-MM-DD。")
+    if request.start_period is not None:
+        if request.start_time or request.end_time or (request.end_period or request.start_period) < request.start_period:
+            return ClassroomResult(status="invalid_input", message="节次范围无效，不能同时传时间。")
+    elif request.end_period or not request.start_time or not request.end_time or request.start_time >= request.end_time:
+        return ClassroomResult(status="invalid_input", message="请提供起始节次或完整、递增的起止时间。")
+    try:
         async with asyncio.timeout(78):
             for attempt in range(6):
                 active = await live.relay(browser.state_dir(), request, ClassroomResult)

@@ -21,27 +21,9 @@ https://booking.fudan.edu.cn/reservation/fe/site/special/special?id=48
 
 响应统一是 `{"e":"OK","d":...}`；`e != "OK"` 时 `m` 里是给人看的原因（如「不在服务时间」「您有未结束的预约」）。
 
-## 为什么请求必须从页面里发
+## 会话和回退
 
-站点前面是瑞数（Riversafe）动态防护：
-
-- 不带质询 cookie 的请求一律 **412**；
-- **POST 还要求一个动态 URL 后缀**（形如 `?pmE3tlaC=...`），由页面里的质询 JS 劫持 XHR 时现场生成，纯 HTTP 客户端构造不出来。
-
-所以本模块的所有读写都在已登录浏览器的预约页里发起：GET 用页面内 `fetch`，POST 用页面内 `XMLHttpRequest` + `FormData`。动态后缀由页面自己补上，不在 MCP 进程里重算任何签名。
-
-## 两个必要的浏览器设置
-
-瑞数会识别自动化浏览器并下发**无效 cookie**，表现为接口返回 **400**（不是 412）。所以场馆流程单独带这两项：
-
-```python
-browser.browser(root, user_agent=venue.CHROME_UA, extra_args=venue.WAF_ARGS)
-```
-
-- `--disable-blink-features=AutomationControlled`：去掉 `navigator.webdriver`；
-- UA 里的 `HeadlessChrome` 换成 `Chrome`。
-
-这两项只对场馆流程生效，课表、图书馆、一卡通这些不受影响。
+查询和定时任务优先验证已登录的轻量会话。只读预检不通过时改用浏览器。限流停止本批，写入结果不明先核对，禁止自动重放。预热只进行读取。
 
 ## 代理
 
@@ -80,13 +62,13 @@ uv run --no-sync python -m fdu_mcp venue-check --day 2026-12-08
 | `fudan_venue_availability(day, venue_name="北区 羽毛球")` | 按名称关键词筛场馆 |
 | `fudan_venue_availability(day, venue_id="938")` | 当天每个时段还有哪几片场地空着 |
 | `fudan_venue_availability(day, venue_id, start_time, end_time)` | 该时段是否可约 |
-| `fudan_venue_book(day, venue_id, start_time, end_time, phone, confirm=true)` | 真实提交 |
+| `fudan_venue_book(day, venue_id, start_time, end_time, phone)` | 真实提交 |
 | `fudan_venue_my_bookings(size)` | 预约记录：预约号、场馆、场地、时段、状态、可否取消 |
-| `fudan_venue_cancel(appointment_id, confirm=true)` | 取消预约 |
+| `fudan_venue_cancel(appointment_id)` | 取消预约 |
 
-`fudan_venue_book` 在 `confirm=false`、缺手机号或缺时段时直接返回 `invalid_input`，一个请求都不发。手机号是学校预约表单的必填项，字段名「手机号」。
+`fudan_venue_book` 在 缺手机号或缺时段时直接返回 `invalid_input`，一个请求都不发。手机号是学校预约表单的必填项，字段名「手机号」。
 
-`fudan_venue_cancel` 也要 `confirm=true`。取消前会先读一次预约记录，只把 `can_cancel` 为真的 `detail_id` 发给服务端；没有可取消时段时返回 `unavailable` 且不发请求。
+`fudan_venue_cancel` 会核对学校状态。取消前会先读一次预约记录，只把 `can_cancel` 为真的 `detail_id` 发给服务端；没有可取消时段时返回 `unavailable` 且不发请求。
 
 ## 取消接口
 

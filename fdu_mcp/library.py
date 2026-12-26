@@ -388,8 +388,9 @@ async def lookup(client, token, request, *, page=None, root=None) -> Result:
     key = (root, sha256(token.encode()).digest(), request.day) if root is not None and not is_booking(request) else None
     cached = _area_cache.get(key) if key is not None else None
     area = cached[1].get(request.area_id) if cached and cached[0] > monotonic() else None
-    all_areas = []
-    if area is None:
+    # A catalog lookup has no area_id. Reuse the same dated, token-bound index.
+    all_areas = list(cached[1].values()) if cached and cached[0] > monotonic() and request.area_id is None else []
+    if area is None and not all_areas:
         all_areas = await list_areas(client, token, request.day)
         indexed = {item.id: item for item in all_areas}
         area = indexed.get(request.area_id)
