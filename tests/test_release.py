@@ -22,6 +22,17 @@ class ReleaseTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await entry.server.prepare()
 
+    async def test_canteen_http_snapshot_is_origin_scoped(self):
+        from types import SimpleNamespace
+        from fdu_mcp import canteen
+        client = AsyncMock()
+        good = {"domain": "my.fudan.edu.cn", "name": "session", "value": "mock"}
+        client.storage_state.return_value = {"cookies": [good, dict(good, domain="id.fudan.edu.cn")]}
+        context = SimpleNamespace(request=client)
+        with patch.object(browser, "get_body", new_callable=AsyncMock), patch.object(canteen, "present"):
+            await canteen.read(context, self.root, SimpleNamespace(campus=None), api_only=True)
+        self.assertEqual(json.loads((self.root / canteen.SESSION).read_text())["cookies"], [good])
+
     async def test_offline_health_and_removed_tools(self):
         tools = await entry.server.list_tools()
         self.assertFalse(any("student_mail" in t.name or "ehall" in t.name or "confirm" in t.inputSchema["properties"]

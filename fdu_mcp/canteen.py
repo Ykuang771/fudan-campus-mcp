@@ -90,10 +90,12 @@ SESSION = "canteen-session.json"
 
 async def remember(context, root):
     from .forum_vpn import save_private_json
-    if not hasattr(context, "cookies"):
-        return
-    with suppress(OSError, browser.BrowserError):
-        cookies = [c for c in await context.cookies(URL) if c["domain"].lstrip(".") == "my.fudan.edu.cn"]
+    with suppress(OSError, browser.BrowserError, AttributeError, TypeError, KeyError, ValueError):
+        if hasattr(context, "cookies"):
+            values = await context.cookies(URL)
+        else:
+            values = (await context.request.storage_state())["cookies"]
+        cookies = [c for c in values if c["domain"].lstrip(".") == "my.fudan.edu.cn"]
         if cookies:
             save_private_json(root / SESSION, {"cookies": cookies, "time": time.time()})
 
@@ -131,9 +133,11 @@ async def read(context, root, operation, *, api_only=False):
                     if failed.status == "structure_changed":
                         raise campus_session.BrowserNeeded() from None
                     raise
+                await remember(context, root)
                 credentials.reset_attempt(root, attempt_file=ATTEMPT)
                 return result
         else:
+            await remember(context, root)
             credentials.reset_attempt(root, attempt_file=ATTEMPT)
             return result
         enrollment = await asyncio.to_thread(canteen_uis.enrolled_credentials, root)
