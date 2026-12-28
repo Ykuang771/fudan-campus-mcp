@@ -39,13 +39,13 @@ async def fetch(context, url, *, method="GET", headers=None, data=None):
         )
     elif method == "GET":
         allowed = (
-            (path == FORUM_PATH + "/holes" and keys <= {"division_id", "length", "order", "tag"})
+            (path == FORUM_PATH + "/holes" and keys <= {"division_id", "length", "order", "tag", "start_time"})
             or (path == FORUM_PATH + "/divisions" and not keys)
             or (path == FORUM_PATH + "/tags" and not keys)
             or (path == FORUM_PATH + "/messages" and keys <= {"not_read"})
             or (path == FORUM_PATH + "/user/favorites" and keys <= {"length", "prefetch_length"})
             or (path == FORUM_PATH + "/users/subscriptions" and keys <= {"length", "prefetch_length"})
-            or (path == FORUM_PATH + "/users/me/holes" and keys <= {"size", "order"})
+            or (path == FORUM_PATH + "/users/me/holes" and keys <= {"size", "order", "offset"})
             or (path == FORUM_PATH + "/users/me/floors" and keys <= {"offset", "size", "sort"})
             or (path == FORUM_PATH + "/floors/search" and keys <= {"search", "offset", "size"})
             or (THREAD_PATH.fullmatch(path) is not None and keys <= {"offset", "size"})

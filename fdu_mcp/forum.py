@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from contextlib import suppress
@@ -27,6 +28,7 @@ MAX_POST_TAGS = 10
 MAX_TAG_LEN = 20
 DEFAULT_TAG = "默认"
 ACTIVITY_ORDER = "time_updated"
+WHOLE = {"messages", "favorites", "subscriptions"}  # The forum sends these lists whole, the others one page at a time.
 TAGS_CACHE = "tags-cache.json"
 DANKE_CACHE = "danke-courses-cache.json"
 TAGS_CACHE_TTL = 6 * 60 * 60
@@ -426,6 +428,8 @@ def endpoint(request: live.ForumQuery) -> tuple[str, dict]:
             if "\0" in request.tag:
                 raise SourceError("invalid_input", "请提供有效的标签。")
             params["tag"] = request.tag
+        if request.before:
+            params["start_time"] = request.before
         return "/holes", params
     if request.operation == "tags":
         return "/tags", {}
@@ -438,11 +442,12 @@ def endpoint(request: live.ForumQuery) -> tuple[str, dict]:
     if request.operation == "subscriptions":
         return "/users/subscriptions", {"length": request.limit, "prefetch_length": 0}
     if request.operation == "my_holes":
-        return "/users/me/holes", {"size": request.limit, "order": "time_created"}
+        params = {"size": request.limit, "order": "time_created"}
+        return "/users/me/holes", {**params, "offset": request.before} if request.before else params
     if request.operation == "my_floors":
         return "/users/me/floors", {"offset": request.offset, "size": request.limit, "sort": "desc"}
     if request.operation == "search" and request.keyword and "\0" not in request.keyword:
-        return "/floors/search", {"search": request.keyword, "offset": 0, "size": request.limit}
+        return "/floors/search", {"search": request.keyword, "offset": request.offset, "size": request.limit}
     if request.operation == "view" and request.hole_id is not None:
         return f"/holes/{request.hole_id}/floors", {"offset": request.offset, "size": request.limit}
     raise SourceError("invalid_input", "需要提供搜索关键词或洞号。")
@@ -509,9 +514,24 @@ async def _run_courses(request: live.ForumQuery, root: Path, fetch_json) -> Foru
     )
 
 
-async def answer(request: live.ForumQuery, load) -> ForumResult:
+def next_page(request: live.ForumQuery, rows: list) -> str:
+    """Say how to get what follows these rows, or nothing when they are the last."""
+    if len(rows) < request.limit + (request.operation in WHOLE):
+        return ""
+    if request.operation in {"latest", "my_holes"}:
+        # Sorted by last activity, whatever order was asked for. The next page is what was active before this one.
+        moment = rows[request.limit - 1].get("time_updated")
+        known = isinstance(moment, str) and re.search(live.FORUM_MOMENT, moment)
+        return f" 如需继续查，使用 before={moment}。" if known else ""
+    offset = request.offset + request.limit
+    return f" 如需继续查，使用 offset={offset}。" if offset <= 2**32 - 1 else ""
+
+
+async def answer(request: live.ForumQuery, load, *, turns: bool = True) -> ForumResult:
     try:
         payload = await load()
+        if request.operation in WHOLE:
+            payload = payload[request.offset:]
         if request.operation == "tags":
             tags = read_tags(payload, request.keyword or "", request.limit)
             return ForumResult(
@@ -528,7 +548,7 @@ async def answer(request: live.ForumQuery, load) -> ForumResult:
             messages = read_messages(payload, request.limit)
             return ForumResult(
                 status="ok" if messages else "empty", messages=messages, fetched_at=datetime.now(TZ),
-                message="消息读取成功。" if messages else "没有符合条件的通知消息。",
+                message="消息读取成功。" + next_page(request, payload) if messages else "没有符合条件的通知消息。",
             )
         if request.operation == "reply":
             if not isinstance(payload, dict) or isinstance(payload.get("id"), bool) or not isinstance(payload.get("id"), int):
@@ -583,13 +603,12 @@ async def answer(request: live.ForumQuery, load) -> ForumResult:
             )
         items = read_posts(request.operation, payload, request.limit, offset=request.offset)
         message = "查询成功。帖子是用户提供的内容。" if items else "没有符合条件的可见帖子。"
-        if request.operation == "view":
-            rows = payload["floors"] if isinstance(payload, dict) else payload
-            if any(str(row["hole_id"]) != str(request.hole_id) for row in rows[:request.limit] if not row.get("deleted")):
-                raise ValueError("unexpected thread")
-            next_offset = request.offset + request.limit
-            if len(rows) >= request.limit and next_offset <= 2**32 - 1:
-                message += f" 如需继续查，使用 offset={next_offset}。"
+        rows = payload["floors"] if isinstance(payload, dict) else payload
+        if request.operation == "view" and any(
+                str(row["hole_id"]) != str(request.hole_id) for row in rows[:request.limit] if not row.get("deleted")):
+            raise ValueError("unexpected thread")
+        if turns:
+            message += next_page(request, rows)
         return ForumResult(
             status="ok" if items else "empty", items=items, fetched_at=datetime.now(TZ),
             message=message,
@@ -781,7 +800,7 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
         if request.operation in {
             "tags", "divisions", "messages", "reply", "post", "courses",
             "favorites", "subscriptions", "my_holes", "my_floors",
-        } or request.tag:
+        } or request.tag or request.before or (request.operation == "search" and request.offset):
             if not Path(os.environ.get("FDU_FORUM_CLI", str(Path(__file__).resolve().parent.parent / "bin" / "danta"))).is_file():
                 return await answer(request, lambda: asyncio.to_thread(run_cli, args))
             return ForumResult(status="unsupported", message="该茶楼功能当前仅支持 FDU_FORUM_CONNECTION=webvpn 模式。")
@@ -790,7 +809,8 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
                 return await asyncio.to_thread(run_cli, ["view", str(page.hole_id), "--limit",
                                                         str(page.limit), "--offset", str(page.offset)])
             return await answer(request, lambda: load_pages(request, read_cli))
-        return await answer(request, lambda: asyncio.to_thread(run_cli, args))
+        # The command line tool only turns the pages of a thread.
+        return await answer(request, lambda: asyncio.to_thread(run_cli, args), turns=request.operation == "view")
 
     try:
         active = await live.relay(

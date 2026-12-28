@@ -27,6 +27,9 @@ class Query(BaseModel):
     include_finished: bool = False
 
 
+FORUM_MOMENT = r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+
+
 class ForumQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -42,6 +45,7 @@ class ForumQuery(BaseModel):
     keyword: str | None = Field(default=None, min_length=1, max_length=100)
     tag: str | None = Field(default=None, min_length=1, max_length=100)
     tags: list[str] | None = Field(default=None, max_length=10)
+    before: str | None = Field(default=None, pattern=FORUM_MOMENT)
     unread_only: bool = True
     content: str | None = Field(default=None, min_length=1, max_length=10000)
     course_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
@@ -52,7 +56,7 @@ class ForumQuery(BaseModel):
         maximum = {
             "latest": 10, "search": 20, "tags": 20, "divisions": 50, "messages": 50,
             "courses": 20, "reply": 1, "post": 1, "view": 50,
-            "favorites": 50, "subscriptions": 50, "my_holes": 50, "my_floors": 50,
+            "favorites": 50, "subscriptions": 50, "my_holes": 10, "my_floors": 50,
         }[self.operation]
         if self.limit > maximum:
             raise ValueError(f"该查询每次最多读取 {maximum} 条。")

@@ -70,6 +70,17 @@ class LibraryBookingReceiptTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.booked_seat, "013")
                     self.assertIn(label or "签到状态未确认", result.message)
 
+    def test_order_in_a_running_period_starts_at_the_minute_it_was_made(self):
+        made = datetime.now(library.TZ).replace(hour=14, minute=20, second=5)
+        day = made.date().isoformat()
+        request = live.LibraryQuery(source="library", day=day, area_id="17", seat="013", start_time="14:16", end_time="22:00")
+        area = library.Area(id="17", library="示例馆", floor="二层", room="B108阅览室")
+        order = {"id": 42, "nameMerge": "示例馆-二层-B108阅览室", "name": "013", "day": day, "end": "21:59:59",
+                 "createTime": made.isoformat(sep=" ", timespec="seconds"), "statusName": "待签到"}
+        for start, found in (("14:16:00", True), ("14:20:05", True), ("14:21:00", False), ("14:10:00", False)):
+            with self.subTest(start=start):
+                self.assertEqual(library.receipt_appointment([{**order, "start": start}], area, request, made) is not None, found)
+
     async def test_any_seat_booking_also_attaches_receipt_status_code(self):
         now = datetime.now(library.TZ)
         day = now.date().isoformat()

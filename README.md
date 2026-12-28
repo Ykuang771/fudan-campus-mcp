@@ -439,12 +439,12 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 
 | 工具名 | 核心参数 | 属性 | 数据源与说明 |
 | :--- | :--- | :---: | :--- |
-| `fudan_forum_latest` | `division_id`（默认 1）, `limit`（默认 5，上限 10）, `tag`（可选） | 只读 | 旦挞茶楼按最近回复活动排序读取最新帖子，支持按精确标签筛选并展示帖子标签 |
-| `fudan_forum_search` | `keyword`, `limit`（默认 5，上限 20）, `scope` (`content`/`tags`) | 只读 | 旦挞茶楼搜正文或搜标签（`scope=tags` 按关键词检索标签名与热度） |
+| `fudan_forum_latest` | `division_id`（默认 1）, `limit`（默认 5，上限 10）, `tag`（可选）, `before`（可选） | 只读 | 旦挞茶楼按最近回复活动排序读取最新帖子，支持按精确标签筛选并展示帖子标签；`before` 填上一页结果给出的时间，接着读更早的 |
+| `fudan_forum_search` | `keyword`, `limit`（默认 5，上限 20）, `scope` (`content`/`tags`), `offset` | 只读 | 旦挞茶楼搜正文（可用 `offset` 翻页）或搜标签（`scope=tags` 按关键词检索标签名与热度） |
 | `fudan_forum_divisions` | `keyword`（可选） | 只读 | 读取旦挞茶楼当前可见板块列表（`division_id`、板块名称与说明），支持按关键词筛选 |
 | `fudan_forum_thread` | `hole_id`, `limit`（默认 30，上限 50）, `offset` | 只读 | 旦挞茶楼单洞楼层分页读取（自动合并后端分页；首楼上限 20000 字，其余楼层节选上限 2000 字） |
-| `fudan_forum_messages` | `unread_only`（默认 `true`）, `limit`（默认 20，上限 50） | 只读 | 读取旦挞茶楼个人通知消息（默认未读），返回关联洞号与楼层摘要 |
-| `fudan_forum_my` | `kind` (`favorites`/`subscriptions`/`holes`/`floors`), `limit`（默认 10，上限 50）, `offset` | 只读 | 查看个人茶楼收藏（`favorites`）、关注订阅（`subscriptions`）、我发的洞（`holes`）与我发的回复（`floors`） |
+| `fudan_forum_messages` | `unread_only`（默认 `true`）, `limit`（默认 20，上限 50）, `offset` | 只读 | 读取旦挞茶楼个人通知消息（默认未读），返回关联洞号与楼层摘要 |
+| `fudan_forum_my` | `kind` (`favorites`/`subscriptions`/`holes`/`floors`), `limit`（默认 10，上限 50，`holes` 上限 10）, `offset`, `before`（仅 `holes`） | 只读 | 查看个人茶楼收藏（`favorites`）、关注订阅（`subscriptions`）、我发的洞（`holes`，用 `before` 翻页）与我发的回复（`floors`） |
 | `fudan_forum_course_reviews` | `keyword` / `group_id` / `course_id`, `limit`（默认 10，上限 20） | 只读 | 查询旦挞课评（`danke.fduhole.com`），支持关键词检索课程（带 6 小时精简缓存）与查看往届评分和评价正文 |
 | `fudan_forum_reply` | `hole_id`, `content` | **写入** | 向指定茶楼洞号发送纯文本回复 |
 | `fudan_forum_post` | `content`, `tags`（可选，1–10 个）, `division_id`（默认 1） | **写入** | 在旦挞茶楼指定板块发布新帖；支持带标签（留空自动补「默认」），不确定结果时不自动重发 |
