@@ -19,6 +19,16 @@
 
 本分支由 [Ykuang771](https://github.com/Ykuang771) 基于 [Lucasuiii 的原项目](https://github.com/Lucasuiii/fudan-campus-mcp) 维护，保留 MIT 许可证和原作者署名。服务器同时承担网络出口和校园 MCP。MCP 按需查询学校服务，不需要为提速运行后台轮询，也不需要单独的数据库服务。本文档不包含私人连接参数。
 
+### 0.2.46 · 2026-12-28
+
+感谢 [@9990422](https://github.com/9990422) 提交 [PR #2](https://github.com/Ykuang771/fudan-campus-mcp/pull/2) 与 [PR #3](https://github.com/Ykuang771/fudan-campus-mcp/pull/3)，总工具数增至 44 项：
+
+- **图书馆进行中时段预约修复**：进行中的时段改按结束时间匹配，容忍预约页与回执中开始时间后移若干分钟；尚未开始的时段仍严格精确匹配。学校拒绝预约时在返回消息中附带原因。
+- **旦挞茶楼全列表翻页与「我发的」上限修复**：`fudan_forum_my(kind="holes")` 按后端每次最多 10 条请求，避免超限返回 HTTP 400；`fudan_forum_latest` 与 `fudan_forum_my(holes)` 新增 `before` 时间翻页，`fudan_forum_search`、`fudan_forum_messages` 与 `fudan_forum_my` 其余分类支持 `offset` 翻页，并在有下一页时提示续查参数。
+- **茶楼帖子图片查看**：新增只读工具 `fudan_forum_picture(url)`，经 WebVPN 读取 `image.fduhole.com/i/...` 原图（按文件头识别 PNG/JPEG/GIF/WebP，上限 7 MiB）并以 MCP 图片块随结构化结果一并返回；本地 `danta` CLI 模式返回 `unsupported`。
+
+更新后请在 ChatGPT 连接器中点击 **Refresh Tools**。回退点为 [v0.2.45](https://github.com/Ykuang771/fudan-campus-mcp/tree/v0.2.45)。
+
 ### 0.2.45 · 2026-12-28
 
 新增旦挞茶楼直接发新帖（`fudan_forum_post`）与可见板块查询（`fudan_forum_divisions`），总工具数增至 43 项。发帖支持指定板块 `division_id`（默认 `1`）与 1–10 个标签（留空沿用 DanXi 默认自动补「默认」，自动去空格和大小写不敏感去重）；若提交了本地缓存外的新标签，自动失效标签目录缓存。沿用写入防重发保护，结果不明时提示核对「我发的洞」而不自动重发，4xx 明确拒绝时透传服务端精简原因；`--read-only` 模式下自动排除发帖工具。更新后请在 ChatGPT 连接器中点击 **Refresh Tools**。

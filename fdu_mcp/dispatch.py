@@ -262,7 +262,7 @@ class CampusMCP(FastMCP):
                     detail[filename] = (browser.state_dir() / filename).stat().st_size
         if health_status == "partial":
             detail = {**(detail or {}), "task_counts": "任务库暂时无法读取，任务数量未知。"}
-        return Health(status=health_status, version="0.2.45", diagnostics=detail, rss_kib=rss, task_counts=counts,
+        return Health(status=health_status, version="0.2.46", diagnostics=detail, rss_kib=rss, task_counts=counts,
                       browser_active=bool(browser._idle_pool and browser._idle_pool.context),
                       pending=max(0,len(self._pending)-1), cached=cached,
                       recent={k:v for k,v in history.items() if k in self._catalog}, probe=info)
