@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
+import base64
 import json
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+import httpx
 
 from fdu_mcp import campus_gateway, forum, live
 from fdu_mcp.__main__ import (
@@ -17,6 +20,7 @@ from fdu_mcp.__main__ import (
     fudan_forum_reply,
     fudan_forum_search,
     fudan_forum_thread,
+    server,
 )
 from fdu_mcp import forum_vpn
 from fdu_mcp.parsers import SourceError
@@ -707,3 +711,77 @@ class ForumTest(unittest.IsolatedAsyncioTestCase):
             remember=PermissionError("locked"),
         )
         self.assertEqual((second.status, second.items[0].hole_id), ("ok", 9003))
+
+    async def test_pictures_come_only_from_the_picture_site(self):
+        async def chunks(*parts):
+            for part in parts:
+                yield part
+
+        def answer(status, *parts):
+            context = AsyncMock()
+            context.request.stream_get = Mock(return_value=AsyncMock())
+            response = context.request.stream_get.return_value.__aenter__.return_value
+            response.status_code, response.aiter_bytes = status, lambda: chunks(*parts)
+            return context
+
+        path = "/i/2026/12/01/a-B_9.JPG"
+        context = answer(200, b"ab", b"c")
+        self.assertEqual(await campus_gateway.picture(context, path), b"abc")
+        self.assertEqual(context.request.stream_get.call_args.args, (campus_gateway.IMAGE + path,))
+        for refused in ("", "/i/2026/12/01/../a.png", "/i/2026/12/01/a.png?x=1", "/i/2026/12/01/a.svg", "/i/2026/12/01/a.png\n", "/api/upload", "https://example.invalid/i/2026/12/01/a.png"):
+            context = answer(200, b"abc")
+            with self.assertRaises(SourceError):
+                await campus_gateway.picture(context, refused)
+            context.request.stream_get.assert_not_called()
+        with patch.object(campus_gateway, "PICTURE_MAX_BYTES", 3):
+            with self.assertRaisesRegex(SourceError, "上限"):
+                await campus_gateway.picture(answer(200, b"ab", b"cd"), path)
+        for status, expected in ((302, "login_required"), (404, "request_failed")):
+            with self.assertRaises(SourceError) as raised:
+                await campus_gateway.picture(answer(status), path)
+            self.assertEqual(raised.exception.status, expected)
+
+    async def test_picture_signs_in_again_once(self):
+        expired = SourceError("login_required", "虚构")
+        for outcomes, status in (([expired, b"abc"], None), ([expired, expired], "login_required"), ([httpx.ReadTimeout("虚构")], "request_failed"),
+                                 ([SourceError("unsupported", "虚构")], "unsupported"), ([forum_vpn.MalformedCookies(), b"abc"], None)):
+            with self.subTest(outcomes=outcomes), TemporaryDirectory() as directory, \
+                    patch.object(forum_vpn.browser, "state_dir", return_value=Path(directory)), \
+                    patch.object(forum_vpn, "_gateway_request", AsyncMock(side_effect=outcomes)) as asked, \
+                    patch.object(forum_vpn, "read", AsyncMock()) as renewed:
+                if status is None:
+                    self.assertEqual(await forum_vpn.picture("/i/2026/12/01/a.png"), b"abc")
+                else:
+                    with self.assertRaises(SourceError) as raised:
+                        await forum_vpn.picture("/i/2026/12/01/a.png")
+                    self.assertEqual(raised.exception.status, status)
+                self.assertEqual((asked.await_count, renewed.await_count), (len(outcomes), len(outcomes) - 1))
+
+    async def _picture(self, url, connection, read):
+        environment = {"FDU_FORUM_CONNECTION": connection, "USERPROFILE": str(Path.home()), "HOME": str(Path.home())}
+        with patch.dict(forum.os.environ, environment, clear=True), patch.object(forum_vpn, "picture", read):
+            return await server.call_tool("fudan_forum_picture", {"url": url})
+
+    async def test_picture_arrives_as_an_image_beside_the_result(self):
+        for body, media_type in ((b"\x89PNG\r\n\x1a\nabc", "image/png"), (b"\xff\xd8\xffabc", "image/jpeg"),
+                                 (b"GIF89aabc", "image/gif"), (b"RIFF1234WEBPabc", "image/webp")):
+            with self.subTest(media_type=media_type):
+                read = AsyncMock(return_value=body)
+                (text, image), data = await self._picture("https://image.fduhole.com/i/2026/12/01/a.jpg", "webvpn", read)
+                read.assert_awaited_once_with("/i/2026/12/01/a.jpg")
+                self.assertEqual((image.mimeType, base64.b64decode(image.data)), (media_type, body))
+                self.assertEqual((data["status"], data["media_type"], data["size"]), ("ok", media_type, len(body)))
+                self.assertEqual(json.loads(text.text), data)
+
+    async def test_picture_that_cannot_be_read_is_only_a_message(self):
+        # An address of another site is handed on whole, and the gateway refuses it.
+        url = "https://example.invalid/i/2026/12/01/a.png"
+        for connection, read, status, asked in (
+            ("webvpn", AsyncMock(return_value=b"<html>"), "structure_changed", [(url,)]),
+            ("webvpn", AsyncMock(side_effect=SourceError("invalid_input", "虚构")), "invalid_input", [(url,)]),
+            ("", AsyncMock(), "unsupported", []),
+        ):
+            with self.subTest(status=status):
+                blocks, data = await self._picture(url, connection, read)
+                self.assertEqual((data["status"], [block.type for block in blocks]), (status, ["text"]))
+                self.assertEqual([call.args for call in read.await_args_list], asked)

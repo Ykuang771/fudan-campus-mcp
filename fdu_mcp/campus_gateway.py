@@ -10,6 +10,7 @@ VPN_HOST = "webvpn.fudan.edu.cn"
 FORUM = WEBVPN + "/https/77726476706e69737468656265737421f6f853892a7e6e546b0086a09d1b203a46/api"
 FORUM_AUTH = WEBVPN + "/https/77726476706e69737468656265737421f1e2559469366c45760785a9d6562c38/api"
 DANKE = WEBVPN + "/https/77726476706e69737468656265737421f4f64f97227e6e546b0086a09d1b203a73/api"
+IMAGE = WEBVPN + "/https/77726476706e69737468656265737421f9fa409b227e6e546b0086a09d1b203ab8"
 TIMETABLE = WEBVPN + "/http/77726476706e69737468656265737421a1a70fca737e39032e46df/"
 FORUM_PATH = urlsplit(FORUM).path
 AUTH_PATH = urlsplit(FORUM_AUTH).path
@@ -19,6 +20,8 @@ THREAD_PATH = re.compile(re.escape(FORUM_PATH) + r"/holes/[1-9][0-9]{0,18}/floor
 DIVISION_HOLES_PATH = re.compile(re.escape(FORUM_PATH) + r"/divisions/[1-9][0-9]{0,18}/holes\Z")
 DANKE_GROUP_PATH = re.compile(re.escape(DANKE_PATH) + r"/group/[1-9][0-9]{0,18}\Z")
 DANKE_COURSE_PATH = re.compile(re.escape(DANKE_PATH) + r"/courses/[1-9][0-9]{0,18}(?:/reviews)?\Z")
+PICTURE_PATH = re.compile(r"/i/[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}/[A-Za-z0-9_-]{1,100}\.(?:png|jpe?g|gif|webp)\Z", re.IGNORECASE)
+PICTURE_MAX_BYTES = 7 << 20  # Below 10 MB in base64, the most that Claude takes for one picture.
 
 
 async def fetch(context, url, *, method="GET", headers=None, data=None):
@@ -62,3 +65,20 @@ async def fetch(context, url, *, method="GET", headers=None, data=None):
     return await context.request.fetch(
         url, method=method, headers=headers, data=data, max_redirects=0, timeout=timeout,
     )
+
+
+async def picture(context, path):
+    """Read one picture that a forum post shows. Nothing else on that site can be asked for."""
+    if not PICTURE_PATH.fullmatch(path):
+        raise SourceError("invalid_input", "这不是茶楼图片的地址。")
+    body = bytearray()
+    async with context.request.stream_get(IMAGE + path, headers={"Accept": "image/*"}, timeout=15000) as response:
+        if 300 <= response.status_code < 400:
+            raise SourceError("login_required", "WebVPN 会话已失效。")
+        if response.status_code != 200:
+            raise SourceError("request_failed", f"茶楼图片请求失败（HTTP {response.status_code}）。")
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > PICTURE_MAX_BYTES:
+                raise SourceError("unsupported", f"茶楼图片超过 {PICTURE_MAX_BYTES >> 20} MiB 上限，未读取。")
+    return bytes(body)

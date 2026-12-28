@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode, urljoin, urlsplit
 
+import httpx
+
 from . import browser, campus_gateway, credentials, http_session, performance, runtime, webvpn_cas
 from .parsers import SourceError, TZ
 
@@ -336,6 +338,28 @@ async def read(path, parameters=None, *, base=FORUM, data=None, post=False):
         lambda context, root: read_in_browser(context, root, path, parameters or {}, base=base, data=data, post=post),
         retry_on_timeout=not post,
     )
+
+
+async def picture(path):
+    """One picture from a post, read with the saved WebVPN session."""
+    root = browser.state_dir()
+
+    async def load(context, _root):
+        async with asyncio.timeout(60):
+            return await campus_gateway.picture(context, path)
+
+    try:
+        try:
+            return await _gateway_request(saved_vpn_cookies(root), load, root)
+        except MalformedCookies:
+            pass
+        except SourceError as error:
+            if error.status != "login_required":
+                raise
+        await read("/messages", {"not_read": "true"})  # Any forum query signs in to WebVPN again when it has to.
+        return await _gateway_request(saved_vpn_cookies(root), load, root)
+    except (browser.BrowserError, BrowserRequired, httpx.HTTPError, OSError, TimeoutError):
+        raise SourceError("request_failed", "茶楼图片没有取到，请稍后再试。") from None
 
 
 def _replace_route_cookie(cookies, route_cookie):

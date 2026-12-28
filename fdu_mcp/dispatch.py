@@ -12,7 +12,7 @@ from time import monotonic
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import TextContent
+from mcp.types import CallToolResult, TextContent
 
 
 INDEPENDENT = set(public_cache.PUBLIC) | {
@@ -179,6 +179,10 @@ class CampusMCP(FastMCP):
                 raise
             finally:
                 performance.activity.reset(token)
+        pictures = []
+        if isinstance(result, CallToolResult):  # Pictures travel beside the structured result.
+            pictures = [block for block in result.content if block.type == "image"]
+            result = result.content, result.structuredContent
         if not isinstance(result, tuple) or not tool.outputSchema:
             return result
         _, data = result
@@ -194,8 +198,9 @@ class CampusMCP(FastMCP):
         encoded = to_json(data)
         mode = data.get("transport") or ("shared_cache" if from_cache else "browser" if stats.browser else
                                          "http" if stats.requests or stats.login_ms else "live")
-        await self.record(name, start, acquired, data.get("status"), len(encoded), mode, stats)
-        return [TextContent(type="text", text=encoded.decode())], data
+        size = len(encoded) + sum(len(block.data) for block in pictures)
+        await self.record(name, start, acquired, data.get("status"), size, mode, stats)
+        return [TextContent(type="text", text=encoded.decode()), *pictures], data
 
     async def record(self, name, start, acquired, status, size=0, mode="live", stats=None):
         if not self._serving:

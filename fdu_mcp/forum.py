@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ if sys.platform != "win32":
 else:
     fcntl = None
 
+from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import BaseModel
 from .schema import SharedResult
 
@@ -32,6 +34,8 @@ WHOLE = {"messages", "favorites", "subscriptions"}  # The forum sends these list
 TAGS_CACHE = "tags-cache.json"
 DANKE_CACHE = "danke-courses-cache.json"
 TAGS_CACHE_TTL = 6 * 60 * 60
+PICTURE_SITE = "https://image.fduhole.com"
+PICTURE_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif"}
 
 
 class Division(BaseModel):
@@ -125,6 +129,14 @@ class ForumResult(SharedResult):
     course_groups: list[CourseGroupSummary] | None = None
     course: CourseSummary | None = None
     reviews: list[CourseReview] | None = None
+
+
+class PictureResult(BaseModel):
+    status: Status
+    source: str = SOURCE
+    message: str
+    media_type: str | None = None
+    size: int | None = None
 
 
 def run_cli(args: list[str]) -> object:
@@ -860,3 +872,30 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
         except (browser.BrowserError, OSError, TimeoutError):
             return ForumResult(status="request_failed", message="树洞客户端启动失败或查询超时。")
     return await answer(request, lambda: forum_vpn.read(*endpoint(request)))
+
+
+def picture_type(body: bytes) -> str:
+    """The picture site labels every file as plain text, so look at the file itself."""
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp"
+    for start, media_type in PICTURE_TYPES.items():
+        if body.startswith(start):
+            return media_type
+    raise SourceError("structure_changed", "茶楼图片站返回的不是图片。")
+
+
+async def picture(url: str) -> CallToolResult:
+    """Read one picture from a post. It travels as an image block beside the usual result."""
+    blocks = []
+    try:
+        if os.environ.get("FDU_FORUM_CONNECTION") != "webvpn" or os.environ.get("FDU_FORUM_CLI"):
+            raise SourceError("unsupported", "该茶楼功能当前仅支持 FDU_FORUM_CONNECTION=webvpn 模式。")
+        body = await forum_vpn.picture(url.removeprefix(PICTURE_SITE))
+        media_type = picture_type(body)
+        blocks.append(ImageContent(type="image", data=base64.b64encode(body).decode(), mimeType=media_type))
+        result = PictureResult(status="ok", message="图片读取成功。", media_type=media_type, size=len(body))
+    except SourceError as error:
+        result = PictureResult(status=error.status, message=str(error))
+    data = result.model_dump(mode="json")
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False)), *blocks],
+                          structuredContent=data)
