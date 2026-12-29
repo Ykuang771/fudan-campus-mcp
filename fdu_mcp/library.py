@@ -50,6 +50,7 @@ _recent_open_slot = None
 
 
 class Slot(BaseModel):
+    slot_id: str | None = None
     starts_at: datetime
     ends_at: datetime
     bookable: bool
@@ -156,22 +157,28 @@ def slots_from(data, day: str):
         start, end = time_label(row["start"]), time_label(row["end"])
         if start >= end:
             continue
-        slot = Slot(starts_at=datetime.fromisoformat(f"{day}T{start}").replace(tzinfo=TZ),
+        ident = str(row.get("id", ""))
+        slot = Slot(slot_id=ident if re.fullmatch(r"[0-9]{1,20}", ident) else None,
+                    starts_at=datetime.fromisoformat(f"{day}T{start}").replace(tzinfo=TZ),
                     ends_at=datetime.fromisoformat(f"{day}T{end}").replace(tzinfo=TZ),
                     bookable=str(row.get("status")) == "1")
         slots.append((slot, row))
     return slots
 
 
-def running(slot: Slot) -> bool:
-    """The school keeps moving the start of a period that is already open to the current minute."""
-    return slot.starts_at <= datetime.now(TZ) + timedelta(minutes=2) and slot.ends_at > datetime.now(TZ)
+def running(slot: Slot, now: datetime) -> bool:
+    return slot.starts_at <= now < slot.ends_at
 
 
-def requested(slot: Slot, request: live.LibraryQuery) -> bool:
+def requested(slot: Slot, request: live.LibraryQuery, now: datetime) -> bool:
+    if request.slot_id is not None and slot.slot_id != request.slot_id:
+        return False
     start, end = slot.starts_at.strftime("%H:%M"), slot.ends_at.strftime("%H:%M")
     return end == request.end_time and (
-        start == request.start_time or (request.start_time < start and running(slot)))
+        start == request.start_time or (
+            request.slot_id is not None and request.start_time < start and running(slot, now)
+        )
+    )
 
 
 def free_seats(data) -> list[str]:
@@ -344,12 +351,46 @@ async def submit(page, request, slot: Slot) -> Result:
 
 async def _select_button(page, request, slot):
     query = urlencode({"date": request.day, "area": request.area_id})
-    await page.goto(H5 + "#/seat-select?" + query, wait_until="domcontentloaded", timeout=12000)
-    # The page can show a later minute than the slot that was just read.
-    start = r"\d{2}:\d{2}" if running(slot) else slot.starts_at.strftime("%H:%M")
-    end = slot.ends_at.strftime("%H:%M")
-    period = page.locator(".reg-time").filter(has_text=re.compile(rf"^\s*{start}\s*-\s*{end}\s*$"))
+    changed = Result(status="unavailable", message="学校页面的时段已变化，尚未提交。请重新查询该区域的时段。")
     try:
+        # The page builds its labels from this response. Resolve the same
+        # segment there before matching a label, even if its start has moved.
+        async with page.expect_response(
+            lambda response: response.url == ORIGIN + DATE_PATH and response.request.method == "POST",
+            timeout=12000,
+        ) as event:
+            await page.goto(H5 + "#/seat-select?" + query, wait_until="domcontentloaded", timeout=12000)
+        response = await event.value
+        if response.status == 401:
+            raise login_required()
+        parameters = response.request.post_data_json
+        if not response.ok or not isinstance(parameters, dict) or str(parameters.get("build_id")) != request.area_id:
+            return changed
+        payload = await response.json()
+        if isinstance(payload, dict) and str(payload.get("code")) == "10001":
+            raise login_required()
+        if not isinstance(payload, dict) or str(payload.get("code")) != "1":
+            return changed
+        choices = [item for item, _ in slots_from(payload.get("data"), request.day)]
+        matches = [item for item in choices if item.slot_id == slot.slot_id]
+        if slot.slot_id is None or len(matches) != 1:
+            return changed
+        current = matches[0]
+        now = datetime.now(TZ)
+        if (
+            not current.bookable
+            or current.ends_at != slot.ends_at
+            or now >= current.ends_at
+            or not (
+                current.starts_at == slot.starts_at
+                or (slot.starts_at < current.starts_at and running(current, now))
+            )
+        ):
+            return changed
+        if sum((item.starts_at, item.ends_at) == (current.starts_at, current.ends_at) for item in choices) != 1:
+            return changed
+        start, end = current.starts_at.strftime("%H:%M"), current.ends_at.strftime("%H:%M")
+        period = page.locator(".reg-time").filter(has_text=re.compile(rf"^\s*{start}\s*-\s*{end}\s*$"))
         await period.wait_for(timeout=10000)
         if await period.evaluate("(node) => node.classList.contains('disabledTag')"):
             return Result(status="unavailable", message="学校页面显示该时段已经不可预约。")
@@ -361,7 +402,7 @@ async def _select_button(page, request, slot):
         button = page.locator("button.confirm")
         if not await button.count() or not await button.is_enabled(timeout=2000):
             return Result(status="unavailable", message="学校页面当前不允许提交该座位的预约。")
-    except browser.BrowserError:
+    except (browser.BrowserError, ValueError):
         if browser.auth_url(page.url) or "/pageVerify" in page.url:
             raise login_required() from None
         return Result(status="request_failed", message="学校页面加载或选座失败，尚未提交预约。")
@@ -461,7 +502,7 @@ def booking_validation(request: live.LibraryQuery) -> Result | None:
 
 def _slot_key(root, token, request):
     return (root, sha256(token.encode()).digest(), request.day, request.area_id,
-            request.start_time, request.end_time)
+            request.start_time, request.end_time, request.slot_id)
 
 
 async def lookup(client, token, request, *, page=None, root=None, preview=False) -> Result | None:
@@ -497,14 +538,15 @@ async def lookup(client, token, request, *, page=None, root=None, preview=False)
     if request.start_time is None:
         return Result(status="ok" if choices else "empty", message="学校提供的可选时段。",
                       area=area, slots=[slot for slot, _ in choices], fetched_at=datetime.now(TZ))
-    matches = [(slot, row) for slot, row in choices if requested(slot, request)]
+    now = datetime.now(TZ)
+    matches = [(slot, row) for slot, row in choices if requested(slot, request, now)]
     if len(matches) > 1:
         raise structure_error()
     if not matches or not matches[0][0].bookable:
-        return Result(status="unavailable", message="学校未开放该时段。", area=area,
+        return Result(status="unavailable", message="时段未开放或已变化。请使用返回的起止时刻和 slot_id 核对同一时段。", area=area,
                       slots=[slot for slot, _ in choices], fetched_at=datetime.now(TZ))
     slot, row = matches[0]
-    if not re.fullmatch(r"[0-9]{1,20}", str(row.get("id", ""))):
+    if slot.slot_id is None:
         raise structure_error()
     seats = free_seats(await read_api(client, token, SEAT_PATH, {
         "area": area.id, "segment": row["id"], "day": request.day,
@@ -612,8 +654,10 @@ async def query(request: live.LibraryQuery) -> Result:
     except ValueError:
         return Result(status="invalid_input", message="请提供有效的预约日期。")
     try:
-        if (request.start_time is None) != (request.end_time is None) or (
-            request.start_time is not None and (request.area_id is None or request.start_time >= request.end_time)
+        if (
+            (request.start_time is None) != (request.end_time is None)
+            or (request.start_time is not None and (request.area_id is None or request.start_time >= request.end_time))
+            or (request.slot_id is not None and request.start_time is None)
         ):
             return Result(status="invalid_input", message="请提供区域 ID 及有效的起止时刻，或省略时间以查询时段。")
         if invalid := booking_validation(request):

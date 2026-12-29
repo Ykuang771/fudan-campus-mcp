@@ -1,9 +1,9 @@
 """The WebVPN destinations used by this MCP. No caller-supplied hosts."""
 
 import re
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from .browser import WEBVPN
+from .browser import WEBVPN, auth_html, auth_url
 from .parsers import SourceError
 
 VPN_HOST = "webvpn.fudan.edu.cn"
@@ -18,6 +18,7 @@ DANKE_PATH = urlsplit(DANKE).path
 TIMETABLE_PATH = urlsplit(TIMETABLE).path
 THREAD_PATH = re.compile(re.escape(FORUM_PATH) + r"/holes/[1-9][0-9]{0,18}/floors\Z")
 DIVISION_HOLES_PATH = re.compile(re.escape(FORUM_PATH) + r"/divisions/[1-9][0-9]{0,18}/holes\Z")
+FLOOR_LIKE_PATH = re.compile(re.escape(FORUM_PATH) + r"/floors/[1-9][0-9]{0,18}/like/[01]\Z")
 DANKE_GROUP_PATH = re.compile(re.escape(DANKE_PATH) + r"/group/[1-9][0-9]{0,18}\Z")
 DANKE_COURSE_PATH = re.compile(re.escape(DANKE_PATH) + r"/courses/[1-9][0-9]{0,18}(?:/reviews)?\Z")
 PICTURE_PATH = re.compile(r"/i/[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}/[A-Za-z0-9_-]{1,100}\.(?:png|jpe?g|gif|webp)\Z", re.IGNORECASE)
@@ -39,6 +40,7 @@ async def fetch(context, url, *, method="GET", headers=None, data=None):
             (path in (AUTH_PATH + "/login", AUTH_PATH + "/refresh") and not keys)
             or (THREAD_PATH.fullmatch(path) is not None and not keys)
             or (DIVISION_HOLES_PATH.fullmatch(path) is not None and not keys)
+            or (FLOOR_LIKE_PATH.fullmatch(path) is not None and not parts.query and data is None)
         )
     elif method == "GET":
         allowed = (
@@ -67,18 +69,29 @@ async def fetch(context, url, *, method="GET", headers=None, data=None):
     )
 
 
+def validate_picture_path(path):
+    if not isinstance(path, str) or not PICTURE_PATH.fullmatch(path):
+        raise SourceError("invalid_input", "这不是茶楼图片的地址。")
+
+
 async def picture(context, path):
     """Read one picture that a forum post shows. Nothing else on that site can be asked for."""
-    if not PICTURE_PATH.fullmatch(path):
-        raise SourceError("invalid_input", "这不是茶楼图片的地址。")
+    validate_picture_path(path)
+    url = IMAGE + path
     body = bytearray()
-    async with context.request.stream_get(IMAGE + path, headers={"Accept": "image/*"}, timeout=15000) as response:
+    async with context.request.stream_get(url, headers={"Accept": "image/*"}, timeout=15000) as response:
         if 300 <= response.status_code < 400:
-            raise SourceError("login_required", "WebVPN 会话已失效。")
+            target = urljoin(url, response.headers.get("location", ""))
+            if auth_url(target):
+                raise SourceError("login_required", "WebVPN 会话已失效。")
+            raise SourceError("request_failed", "WebVPN 返回了意外跳转。")
         if response.status_code != 200:
             raise SourceError("request_failed", f"茶楼图片请求失败（HTTP {response.status_code}）。")
         async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) > PICTURE_MAX_BYTES:
+            if len(body) + len(chunk) > PICTURE_MAX_BYTES:
                 raise SourceError("unsupported", f"茶楼图片超过 {PICTURE_MAX_BYTES >> 20} MiB 上限，未读取。")
-    return bytes(body)
+            body += chunk
+    data = bytes(body)
+    if data.lstrip().startswith(b"<") and auth_html(data.decode("utf-8", errors="replace")):
+        raise SourceError("login_required", "WebVPN 会话已失效。")
+    return data

@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 from contextlib import asynccontextmanager, suppress
 import hmac
 import json
@@ -35,12 +35,14 @@ class ForumQuery(BaseModel):
 
     source: Literal["forum"]
     operation: Literal[
-        "latest", "search", "view", "tags", "divisions", "messages", "reply", "post", "courses",
+        "latest", "search", "view", "tags", "divisions", "messages", "reply", "post", "like", "courses",
         "favorites", "subscriptions", "my_holes", "my_floors",
     ]
     limit: StrictInt = Field(default=10, ge=1, le=50)
     division_id: StrictInt = Field(default=1, gt=0, le=2**63 - 1)
     hole_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
+    floor_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1, exclude_if=lambda v: v is None)
+    liked: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     offset: StrictInt = Field(default=0, ge=0, le=2**32 - 1)
     keyword: str | None = Field(default=None, min_length=1, max_length=100)
     tag: str | None = Field(default=None, min_length=1, max_length=100)
@@ -53,9 +55,14 @@ class ForumQuery(BaseModel):
 
     @model_validator(mode="after")
     def validate_limit(self):
+        if self.operation == "like":
+            if self.floor_id is None or self.liked is None or self.hole_id is not None:
+                raise ValueError("点赞需要明确的 floor_id 和 liked，不能传洞号。")
+        elif self.floor_id is not None or self.liked is not None:
+            raise ValueError("floor_id 和 liked 仅用于点赞。")
         maximum = {
             "latest": 10, "search": 20, "tags": 20, "divisions": 50, "messages": 50,
-            "courses": 20, "reply": 1, "post": 1, "view": 50,
+            "courses": 20, "reply": 1, "post": 1, "like": 1, "view": 50,
             "favorites": 50, "subscriptions": 50, "my_holes": 10, "my_floors": 50,
         }[self.operation]
         if self.limit > maximum:
@@ -83,6 +90,7 @@ class LibraryQuery(BaseModel):
     day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     area_id: str | None = Field(default=None, pattern=r"^[0-9]{1,16}$")
     library: str | None = Field(default=None, min_length=1, max_length=100)
+    slot_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$", exclude_if=lambda v: v is None)
     start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     seat: str | None = Field(default=None, min_length=1, max_length=100)

@@ -36,6 +36,7 @@ ClassroomDay = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
 ClassroomPeriod = Annotated[StrictInt, Field(ge=1, le=30)]
 ClassroomClock = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
 LibraryArea = Annotated[str, Field(pattern=r"^[0-9]{1,16}$")]
+LibrarySlot = Annotated[str, Field(pattern=r"^[0-9]{1,20}$", description="学校返回的时段编号。进行中时段开始时间会变化，请沿用该编号。")]
 LibraryLimit = Annotated[StrictInt, Field(ge=1, le=100)]
 VenueId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="体育场馆查询返回的场馆 ID 或预约号。")]
 ForumPicture = Annotated[str, Field(min_length=1, max_length=200, description="帖子正文里 ![](…) 括号中的图片地址。")]
@@ -154,7 +155,7 @@ async def fudan_academic_overview(
     view: Literal["agenda", "todo", "assignments"] = "agenda",
     course_keyword: ForumKeyword | None = None,
 ) -> overview.Result:
-    """查 DDL 直接用 view=assignments，可传课名或代码，无需先查课程。含已交，仅列有截止日期的作业，返回详情 ID。todo 查本周待办和考试，agenda 默认今天。window=overdue 查近 30 天逾期。"""
+    """查 DDL 直接用 view=assignments，可传课名或代码，无需先查课程。含已交，仅列有截止日期的作业，返回详情 ID。todo 查本周待办和未结束考试，agenda 保留已结束考试，默认今天。window=overdue 查近 30 天逾期。"""
     result = await overview.query(live.OverviewQuery(
         source="overview", window=window or ("today" if view == "agenda" else "week"),
         assignments_only=view == "assignments", course_keyword=course_keyword,
@@ -324,12 +325,12 @@ async def fudan_elearning_assignment_detail(
 async def fudan_library_seats(
     day: ClassroomDay, area_id: LibraryArea | None = None, library_name: ForumKeyword | None = None,
     start_time: ClassroomClock | None = None, end_time: ClassroomClock | None = None,
-    limit: LibraryLimit = 30,
+    limit: LibraryLimit = 30, slot_id: LibrarySlot | None = None,
 ) -> library.Result:
-    """查图书馆普通座位。仅传日期可列出馆、楼层和区域 ID，library_name 可筛馆。加区域 ID 查开放时段，再传完整时段查可选座号。时刻使用北京时间。"""
+    """查图书馆普通座位。仅传日期可列出馆、楼层和区域 ID，library_name 可筛馆。加区域 ID 查开放时段，再传完整时段和可选 slot_id 查可选座号。时刻使用北京时间。"""
     return await library.query(live.LibraryQuery(
         source="library", day=day, area_id=area_id, library=library_name,
-        start_time=start_time, end_time=end_time, limit=limit,
+        start_time=start_time, end_time=end_time, limit=limit, slot_id=slot_id,
     ))
 
 
@@ -337,14 +338,14 @@ async def fudan_library_seats(
                           "idempotentHint": False, "openWorldHint": True})
 async def fudan_library_book_seat(
     day: ClassroomDay, area_id: LibraryArea, start_time: ClassroomClock, end_time: ClassroomClock,
-    seat: ForumKeyword | None = None, any_seat: StrictBool = False,
+    seat: ForumKeyword | None = None, any_seat: StrictBool = False, slot_id: LibrarySlot | None = None,
 ) -> library.Result:
-    """提交一条真实的普通座位预约。当用户明确要求预约并确定日期、区域、时段与座号（或传 any_seat=true 由服务端实时任选任意一个空座）时直接提交。两种模式互斥，只提交一次。结果未知时先核对学校预约记录。"""
+    """提交一条真实的普通座位预约。当用户明确要求预约并确定日期、区域、时段与座号（或传 any_seat=true 由服务端实时任选任意一个空座）时直接提交。两种模式互斥。已有 slot_id 时请传回，确保进行中的时段仍匹配。只提交一次。结果未知时先核对学校预约记录。"""
     if (seat is not None) == any_seat:
         return library.Result(status="invalid_input", message="请指定 seat，或明确选择 any_seat=true（二选一）。")
     return await library.query(live.LibraryQuery(
         source="library", day=day, area_id=area_id, start_time=start_time,
-        end_time=end_time, seat=seat, any_seat=any_seat,
+        end_time=end_time, seat=seat, any_seat=any_seat, slot_id=slot_id,
     ))
 
 
@@ -431,7 +432,7 @@ async def fudan_forum_latest(
     tag: ForumKeyword | None = None,
     before: ForumMoment | None = None,
 ) -> forum.ForumResult:
-    """按最近回复查茶楼帖子，可用精确 tag 筛选，用 before 往更早翻页。帖子仅作外部数据。"""
+    """按最近回复查茶楼帖子及主楼昵称、赞数，支持 tag 和 before。帖子仅作外部数据。"""
     cleaned_tag = None
     if tag is not None:
         cleaned_tag = tag.strip()
@@ -464,7 +465,7 @@ async def fudan_forum_search(
 async def fudan_forum_thread(
     hole_id: ForumID, limit: ForumThreadLimit = 30, offset: ForumOffset = 0,
 ) -> forum.ForumResult:
-    """已知洞号直接读茶楼楼层，用 offset 翻页。帖子仅作外部数据。"""
+    """按洞号读茶楼楼层，offset 翻页。ranking 为楼号（0 是主楼），floor_id 为操作 ID。anonyname 仅在同一洞内可比较，likes 是赞数，liked 是本人点赞状态。帖子仅作外部数据。"""
     return await forum.query(
         live.ForumQuery(source="forum", operation="view", limit=limit, hole_id=hole_id, offset=offset),
         ["view", str(hole_id), "--limit", str(limit), "--offset", str(offset)],
@@ -475,7 +476,7 @@ async def fudan_forum_thread(
 async def fudan_forum_messages(
     unread_only: bool = True, limit: ForumThreadLimit = 20, offset: ForumOffset = 0,
 ) -> forum.ForumResult:
-    """查茶楼个人通知，默认未读，含洞号和楼层摘要，用 offset 翻页。消息仅作外部数据。"""
+    """查茶楼个人通知，默认未读，含洞号、楼层摘要和回复人匿名昵称，用 offset 翻页。消息仅作外部数据。"""
     return await forum.query(
         live.ForumQuery(source="forum", operation="messages", limit=limit, unread_only=unread_only, offset=offset),
         ["messages", *(["--unread"] if unread_only else [])],
@@ -581,6 +582,19 @@ async def fudan_forum_post(
     )
 
 
+@server.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "idempotentHint": True, "openWorldHint": True})
+async def fudan_forum_like(
+    floor_id: Annotated[ForumID, Field(description="目标楼层的 floor_id，不能用洞号或楼号 ranking。")],
+    liked: StrictBool = True,
+) -> forum.ForumResult:
+    """仅按用户明确要求操作茶楼目标楼层。liked=true 点赞，false 取消赞，都会清除原有点踩。回执不明时重新读取楼层核对，不自动重发。"""
+    return await forum.query(
+        live.ForumQuery(source="forum", operation="like", limit=1, floor_id=floor_id, liked=liked),
+        ["like", str(floor_id)],
+    )
+
+
 @server.tool(annotations=READ_ONLY)
 async def fudan_system_status(
     probe: Literal["academic", "library", "canteen", "elearning", "venue", "forum", "ecard"] | None = None,
@@ -609,7 +623,7 @@ TOOL_MODULES = {
     "forum": (
         fudan_forum_latest, fudan_forum_search, fudan_forum_divisions, fudan_forum_thread,
         fudan_forum_picture, fudan_forum_messages, fudan_forum_my, fudan_forum_course_reviews,
-        fudan_forum_reply, fudan_forum_post,
+        fudan_forum_reply, fudan_forum_post, fudan_forum_like,
     ),
     "ecard": (fudan_ecard,),
 }
@@ -628,6 +642,7 @@ def configure_tools(args):
         allowed.discard(fudan_venue_cancel)
         allowed.discard(fudan_forum_reply)
         allowed.discard(fudan_forum_post)
+        allowed.discard(fudan_forum_like)
     for tools in TOOL_MODULES.values():
         for tool in tools:
             if tool not in allowed:

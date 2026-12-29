@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 import unittest
@@ -56,6 +57,7 @@ TOOLS = {
     "fudan_forum_course_reviews": {"keyword": "高等数学"},
     "fudan_forum_reply": {"hole_id": 123, "content": "虚构回复"},
     "fudan_forum_post": {"content": "虚构新帖"},
+    "fudan_forum_like": {"floor_id": 123},
     "fudan_library_seats": {"day": "2042-09-08"},
     "fudan_library_book_seat": {
         "day": "2042-09-08", "area_id": "101", "start_time": "09:00", "end_time": "12:00",
@@ -102,6 +104,24 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                         tools = (await session.list_tools()).tools
                         self.assertEqual({tool.name for tool in tools if tool.name != "fudan_system_status"}, expected)
 
+    async def test_readme_matches_registered_tools(self):
+        with tempfile.TemporaryDirectory() as temp:
+            params = StdioServerParameters(command=sys.executable, args=["-c", START, temp, "--ecard"])
+            async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+                await session.initialize()
+                tools = (await session.list_tools()).tools
+        text = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        section = text.split("## ✨ 功能概览与工具清单", 1)[1].split("</details>", 1)[0]
+        documented = dict(re.findall(r"^[|] `(fudan_[a-z_]+)` (.*)$", section, re.M))
+        self.assertEqual(set(documented), {tool.name for tool in tools})
+        self.assertIn(f"**{len(tools)} 项工具**", section)
+        for tool in tools:
+            row = documented[tool.name]
+            params, access = row.split("|")[1:3]
+            for name in tool.inputSchema["properties"]:
+                self.assertIn(f"`{name}`", params, tool.name)
+            self.assertEqual(access.strip(), "只读" if tool.annotations.readOnlyHint else "**写入**", tool.name)
+
     async def test_read_only_mode_does_not_register_any_write_tools(self):
         with tempfile.TemporaryDirectory() as temp:
             params = StdioServerParameters(command=sys.executable,
@@ -111,6 +131,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 self.assertNotIn("fudan_library_book_seat", tools)
                 self.assertNotIn("fudan_forum_post", tools)
+                self.assertNotIn("fudan_forum_like", tools)
                 self.assertTrue(all(tool.annotations.readOnlyHint for tool in tools.values()))
 
     async def test_library_any_seat_tool_contract(self):
@@ -185,11 +206,15 @@ from fdu_mcp.__main__ import main
                             continue
                         booking = tool.name in {"fudan_library_book_seat", "fudan_venue_book",
                                                 "fudan_venue_cancel", "fudan_forum_reply",
-                                                "fudan_forum_post",
+                                                "fudan_forum_post", "fudan_forum_like",
                                                 "fudan_venue_grab_schedule",
                                                 "fudan_venue_grab_cancel"}
                         self.assertEqual(tool.annotations.readOnlyHint, not booking)
                         self.assertTrue(tool.outputSchema)
+                        if tool.name == "fudan_forum_like":
+                            self.assertTrue(tool.annotations.idempotentHint)
+                            self.assertEqual(set(tool.inputSchema["properties"]), {"floor_id", "liked"})
+                            self.assertEqual(tool.inputSchema["required"], ["floor_id"])
                         if tool.name == "fudan_jw_notices":
                             result = await session.call_tool(tool.name, {"since": "2042-02-30"})
                             self.assertEqual(result.structuredContent["status"], "invalid_input")

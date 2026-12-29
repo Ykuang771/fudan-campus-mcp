@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from fdu_mcp import elearning, overview, parsers as p
+from fdu_mcp import __main__ as main_module, elearning, overview, parsers as p
 from fdu_mcp.live import OverviewQuery
 
 
@@ -74,14 +74,65 @@ class OverviewTest(unittest.TestCase):
         items.extend([overview.Entry(category="普通课程考试", source=p.EXAMS, title="考试", date=day),
                       overview.Entry(category="课程", source=p.COURSES, title="课程", date=day)])
         agenda = overview.assemble(day, day, items, [overview.report(p.EXAMS, entries=items)])
-        result = overview.todo_view(agenda)
+        result = overview.todo_view(agenda, now=datetime(2042, 9, 10, 12, tzinfo=p.TZ))
         self.assertEqual(result.view, "todo")
         self.assertEqual({(item.title, item.submission_status) for item in result.items},
                          {("pending", "pending"), ("None", "unknown"), ("考试", None)})
         self.assertEqual(len(agenda.items), 6)
 
+    def test_todo_filters_finished_exams_in_beijing_time(self):
+        # 00:30 in Beijing. An exam that started yesterday may still be in progress.
+        now = datetime(2042, 9, 9, 16, 30, tzinfo=timezone.utc)
+        yesterday, today = date(2042, 9, 9), date(2042, 9, 10)
+
+        def exam(title, day, **kwargs):
+            return overview.Entry(category="普通课程考试", source=p.EXAMS, title=title, date=day, **kwargs)
+
+        items = [
+            exam("昨日无时刻", yesterday),
+            exam("今日无时刻", today),
+            exam("校方标记结束", today, finished=True),
+            exam("刚结束", today, ends_at=now),
+            exam("跨日进行中", yesterday, ends_at=datetime(2042, 9, 10, 1, tzinfo=p.TZ)),
+            exam("尚未开始", today, starts_at=datetime(2042, 9, 10, 9, tzinfo=p.TZ)),
+        ]
+        agenda = overview.assemble(yesterday, today, items, [overview.report(p.EXAMS, entries=items)])
+        relayed = overview.Result.model_validate_json(agenda.model_dump_json())
+        todo = overview.todo_view(relayed, now=now)
+        self.assertEqual({row.title for row in todo.items}, {"今日无时刻", "跨日进行中", "尚未开始"})
+        self.assertEqual(len(relayed.items), 6)
+
 
 class DeadlineTest(unittest.IsolatedAsyncioTestCase):
+    async def test_overview_tool_keeps_agenda_and_filters_todo_exams(self):
+        now = datetime(2026, 12, 29, 10, 30, tzinfo=p.TZ)
+        day = date(2026, 12, 29)
+        ended = overview.Entry(category="普通课程考试", source=p.EXAMS, title="已结束考试", date=day,
+                               starts_at=datetime(2026, 12, 29, 8, 0, tzinfo=p.TZ),
+                               ends_at=datetime(2026, 12, 29, 10, 0, tzinfo=p.TZ))
+        ongoing = overview.Entry(category="普通课程考试", source=p.EXAMS, title="进行中考试", date=day,
+                                 starts_at=datetime(2026, 12, 29, 9, 0, tzinfo=p.TZ),
+                                 ends_at=datetime(2026, 12, 29, 11, 0, tzinfo=p.TZ))
+        flagged = overview.Entry(category="普通课程考试", source=p.EXAMS, title="标志已结束", date=day, finished=True)
+        cls = overview.Entry(category="课程", source=p.COURSES, title="课程甲", date=day)
+        task = overview.Entry(category="作业截止", source=overview.ASSIGNMENTS, title="待交作业", date=day,
+                              due_at=datetime(2026, 12, 29, 23, 59, tzinfo=p.TZ), submission_status="pending")
+        source_result = overview.assemble(day, day, [ended, ongoing, flagged, cls, task], [
+            overview.report(p.COURSES, entries=[cls]),
+            overview.report(p.EXAMS, entries=[ended, ongoing, flagged]),
+            overview.report(overview.ASSIGNMENTS, entries=[task]),
+        ])
+        fake_dt = SimpleNamespace(now=lambda tz=None: now, combine=datetime.combine)
+        with (patch.object(overview, "query", AsyncMock(return_value=source_result)),
+              patch.object(overview, "datetime", fake_dt),
+              patch.object(main_module, "datetime", fake_dt)):
+            agenda = await main_module.fudan_academic_overview(window="today", view="agenda")
+            todo = await main_module.fudan_academic_overview(window="today", view="todo")
+        self.assertEqual(len(agenda.items), 5)
+        self.assertEqual(agenda.counts, {"普通课程考试": 3, "课程": 1, "pending": 1})
+        self.assertEqual({item.title for item in todo.items}, {"进行中考试", "待交作业"})
+        self.assertEqual(todo.counts, {"普通课程考试": 1, "pending": 1})
+
     async def test_calendar_selects_courses_and_preserves_authoritative_submissions(self):
         today = date(2042, 9, 10)
         courses = SimpleNamespace(items=[

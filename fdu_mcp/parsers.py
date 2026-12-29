@@ -6,7 +6,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bs4 import BeautifulSoup, SoupStrainer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 try:
     TZ = ZoneInfo("Asia/Shanghai")
@@ -40,6 +40,7 @@ class Item(BaseModel):
     ends_at: datetime | None = None
     location: str | None = None
     course_code: str | None = None
+    finished: bool = Field(default=False, exclude=True)
     sitting: str | None = None
     exam_type: str | None = None
     week: int | None = None
@@ -232,9 +233,8 @@ def regular_exams(html: str, include_finished: bool = False) -> list[Item]:
     try:
         for table in tables:
             for row in table.select("tbody > tr"):
-                if "tr-empty" in row.get("class", ()) or (
-                    not include_finished and row.get("data-finished") == "true"
-                ):
+                finished = row.get("data-finished") == "true"
+                if "tr-empty" in row.get("class", ()) or (finished and not include_finished):
                     continue
                 cells = row.find_all("td", recursive=False)
                 if len(cells) < 4:
@@ -260,7 +260,7 @@ def regular_exams(html: str, include_finished: bool = False) -> list[Item]:
                     exam_type = text(divisions[1].find("span")) if len(divisions) > 1 else None
                 category = text(course[2]) if len(course) > 2 else None
                 results.append(Item(
-                    category="普通课程考试", source=EXAMS, title=name, location=room,
+                    category="普通课程考试", source=EXAMS, title=name, location=room, finished=finished,
                     course_code=text(course[1]) if len(course) > 1 else None,
                     sitting=category.strip("（）() ") if category else None,
                     exam_type=exam_type, **exam_times(text(time_cell.select_one("div.time"))),

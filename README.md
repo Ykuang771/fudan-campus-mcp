@@ -19,6 +19,17 @@
 
 本分支由 [Ykuang771](https://github.com/Ykuang771) 基于 [Lucasuiii 的原项目](https://github.com/Lucasuiii/fudan-campus-mcp) 维护，保留 MIT 许可证和原作者署名。服务器同时承担网络出口和校园 MCP。MCP 按需查询学校服务，不需要为提速运行后台轮询，也不需要单独的数据库服务。本文档不包含私人连接参数。
 
+### 0.2.52 · 2026-12-29
+
+本版按功能引入 [Lucasuiii](https://github.com/Lucasuiii/fudan-campus-mcp) 上游的改动，保留本分支的抢场、自动取消、会话恢复和工具权限设置。
+
+- [#20](https://github.com/Lucasuiii/fudan-campus-mcp/pull/20) 和 [#21](https://github.com/Lucasuiii/fudan-campus-mcp/pull/21) 来自 [@9990422](https://github.com/9990422)。茶楼楼层显示洞内匿名昵称、楼号、赞数和本人点赞状态。仅在用户明确要求时用 `fudan_forum_like` 点赞或取消。使用 `floor_id`，不要传洞号或楼号。两种操作都会清掉原有点踩。结果不明时重新读楼层核对，禁止自动重发。
+- [#17](https://github.com/Lucasuiii/fudan-campus-mcp/pull/17) 和 [#18](https://github.com/Lucasuiii/fudan-campus-mcp/pull/18) 补齐时段、翻页和图片会话处理。图书馆时段查询返回 `slot_id`。起止时刻不变时仍可直接预约。进行中时段的开始时间若已滚动，须带回原编号，提交前对照学校页面再次核验。茶楼翻页跳过重复游标，读取图片不再通过个人消息接口续期。
+- [#19](https://github.com/Lucasuiii/fudan-campus-mcp/pull/19) 修正 `todo` 视图。教务标记已结束或到达结束时间的考试从待办移除。只有日期时保留今天与未来的考试，`agenda` 仍能回看。
+- 参考 [#16](https://github.com/Lucasuiii/fudan-campus-mcp/pull/16)，自动对照实际注册的工具检查下方清单和读写属性，检查仅在测试时运行。
+
+更新后在 ChatGPT 连接器中点击 **Refresh Tools**，再用新对话查看新增工具与参数。回退点为 [v0.2.51](https://github.com/Ykuang771/fudan-campus-mcp/tree/v0.2.51)。
+
 ### 0.2.51 · 2026-12-29
 
 体育场馆和图书馆普通座位支持[最后一分钟独立兜底](deploy/auto-cancel.md)。主服务提前 2 分钟复核并撤销。主服务已成功时，兜底只查本地记录。主服务未能提交、被拒绝或回执不明时，兜底在最后一分钟重新向学校核对两次，确认仍是本人原预约、未签到且允许撤销才补救一次。已签到、查不清或预约变化时不提交。没有常驻浏览器，不增加 MCP 工具。
@@ -411,34 +422,34 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 
 ## ✨ 功能概览与工具清单
 
-服务端共提供 **44 项工具**，划分为 `academic`、`campus`、`ecard`、`forum` 四个模块，支持按需加载和只读隔离。
+服务端共提供 **45 项工具**，包括 1 项通用状态工具，其余分为 `academic`、`campus`、`ecard`、`forum` 四个模块，支持按需加载和只读隔离。
 
 | 模块 | 工具数 | 核心能力 | 登录 / 前提 | 默认读写属性 |
 | :--- | :---: | :--- | :--- | :--- |
 | **`academic`** | 18 | 日程与待办汇总、周课表、个人考试与公开排考、个人成绩与 GPA、培养方案完成情况、教务处与全校 42 个部门/院系官网通知、开课与教学大纲、eLearning 课程/动态/作业/公告/课件 | 复旦 UIS（教务处及全校 42 个部门/院系通知均无需登录） | 全部只读 |
 | **`campus`** | 14 | 在线课表空教室、图书馆实时在馆人数/空座/预约、体育场馆可约查询/预约/取消、食堂实时人数、宿舍剩余电量与用电/充值记录、校区间校车时刻表、定时预约 | 图书馆在馆人数免登录；空教室需校园网或 WebVPN；其余需 UIS 会话 | 9 只读 + 5 写入（预约与取消均需明确授权） |
 | **`ecard`** | 1 | 复旦校园一卡通实时余额、消费/充值/退款流水查询与消费趋势汇总 | 复旦 UIS（需显式加 `--ecard` 或 `--module ecard`） | 全部只读 |
-| **`forum`** | 10 | 旦挞茶楼板块列表/最新帖/搜正文/搜标签/读洞/看帖子图片、个人未读回复消息、收藏/关注/本人发帖与回复、旦挞课评检索与评价读取、指定洞号回复、带标签发新帖 | 复旦 WebVPN + 旦挞茶楼账号（需设 `FDU_FORUM_CONNECTION=webvpn`）或本地 `danta` CLI | 8 只读 + 2 写入 |
+| **`forum`** | 11 | 旦挞茶楼板块列表/最新帖/搜正文/搜标签/读洞/看帖子图片、个人未读回复消息、收藏/关注/本人发帖与回复、旦挞课评检索与评价读取、指定洞号回复、带标签发新帖、点赞与取消点赞 | 复旦 WebVPN + 旦挞茶楼账号（需设 `FDU_FORUM_CONNECTION=webvpn`）或本地 `danta` CLI | 8 只读 + 3 写入 |
 
 <details>
-<summary><strong>点击展开全部 44 项工具明细（含参数与数据源说明）</strong></summary>
+<summary><strong>点击展开全部 45 项工具明细（含参数与数据源说明）</strong></summary>
 
 ### 1. 教务与日程（`academic` 模块 · 13 项）
 
 | 工具名 | 核心参数 | 属性 | 数据源与说明 |
 | :--- | :--- | :---: | :--- |
-| `fudan_academic_overview` | `window` (`today`/`tomorrow`/`next_week`/`week`/`next_7_days`/`overdue`), `view` (`agenda`/`assignments`/`todo`), `course_keyword` | 只读 | 聚合课表、个人考试、公开排考与 eLearning 作业截止；`todo` 区分待交与待核对状态 |
+| `fudan_academic_overview` | `window` (`today`/`tomorrow`/`next_week`/`week`/`next_7_days`/`overdue`), `view` (`agenda`/`assignments`/`todo`), `course_keyword` | 只读 | 聚合课表、个人考试、公开排考与 eLearning 作业截止；`todo` 区分待交与待核对状态，并过滤已结束考试 |
 | `fudan_weekly_timetable` | `week`, `semester_id`（可选） | 只读 | 本科个人课表（按教学周与实际北京时间日期返回节次、教室） |
 | `fudan_course_exams` | `include_finished`（默认 `false`） | 只读 | 教务「我的考试」为主，并补充已核实学期的教务公开排考 PDF 条目 |
 | `fudan_jw_semesters` | 可选 `refresh` | 只读 | 学期列表和当前学期 ID，附北京时间今天的教学周和起止日期，超出已知范围时不返回周次 |
-| `fudan_jw_teaching_week` | `day`（默认今天）, `semester_id` | 只读 | 按北京时间定位指定日期所属教学周及周一至周日范围 |
+| `fudan_jw_teaching_week` | `day`（默认今天）, `semester_id`, `refresh`（可选） | 只读 | 按北京时间定位指定日期所属教学周及周一至周日范围 |
 | `fudan_jw_selected_courses` | `semester_id`（可选） | 只读 | 当前或指定学期已排课课程与教学班代码 |
-| `fudan_jw_lessons` | `keyword`, `semester_id`, `page`, `size` | 只读 | 本科全校开课查询（教学班 ID、教师、学分、限选/已选人数、考核方式、授课语言等） |
-| `fudan_jw_syllabus` | `lesson_id` | 只读 | 读取指定教学班的教学大纲与考核方式 |
+| `fudan_jw_lessons` | `keyword`, `semester_id`, `page`, `size`, `refresh`（可选） | 只读 | 本科全校开课查询（教学班 ID、教师、学分、限选/已选人数、考核方式、授课语言等） |
+| `fudan_jw_syllabus` | `lesson_id`, `refresh`（可选） | 只读 | 读取指定教学班的教学大纲与考核方式 |
 | `fudan_jw_grades` | `semester_id`（可选）, `include_rank`（默认 `true`）, `rank_start_semester`, `rank_end_semester` | 只读 | 本科各学期课程成绩、学分、绩点、加权 GPA，以及官方实时 GPA、院系排名、专业排名与学期区间排名 |
 | `fudan_jw_curriculum` | 无 | 只读 | 个人本科培养方案完成情况（各模块应修/已修/尚需学分及修读明细） |
-| `fudan_jw_notices` | `keyword`, `since`, `limit`, `pages`（最多 5 页） | 只读 | 教务处公开通知列表（**无需登录**），返回标题、日期与原文链接 |
-| `fudan_school_notices` | `source`（可选）, `keyword`, `limit` | 只读 | 免登录查全校 42 个部门与院系官网通知（含未来信息创新学院、研究生院、总务处等）；留空返回全部支持来源 |
+| `fudan_jw_notices` | `keyword`, `since`, `limit`, `pages`（最多 5 页）, `refresh`（可选） | 只读 | 教务处公开通知列表（**无需登录**），返回标题、日期与原文链接 |
+| `fudan_school_notices` | `source`（可选）, `keyword`, `limit`, `refresh`（可选） | 只读 | 免登录查全校 42 个部门与院系官网通知（含未来信息创新学院、研究生院、总务处等）；留空返回全部支持来源 |
 | `fudan_school_notice_detail` | `url` | 只读 | 读取教务处及全校 42 个部门/院系官网通知正文、发布日期与附件链接（部分教务处正文必要时复用 UIS） |
 
 ### 2. eLearning / Canvas（`academic` 模块 · 5 项）
@@ -446,10 +457,10 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 | 工具名 | 核心参数 | 属性 | 数据源与说明 |
 | :--- | :--- | :---: | :--- |
 | `fudan_elearning_courses` | `keyword`（可选） | 只读 | 列出当前账号在 eLearning 的课程与 `course_id` |
-| `fudan_elearning_course_updates` | `course_id`, `kind` (`all`/`assignments`/`announcements`), `since`（可选） | 只读 | 查课程近期动态（默认近 7 天公告与更新作业）、全部作业或课程公告 |
+| `fudan_elearning_course_updates` | `course_id` 或 `course_name`，`kind`、`since`、`limit` | 只读 | 查课程近期动态（默认近 7 天公告与更新作业）、全部作业或课程公告 |
 | `fudan_elearning_assignment_detail` | `course_id` 或 `course_name`，搭配 `assignment_id` 或 `assignment_title` | 只读 | 用名称或 ID 一次查询作业说明、提交方式、时间与附件。关键词匹配多项时最多返回 8 个候选，不自动选择 |
 | `fudan_elearning_course_files` | `course_id`, `keyword`, `page`, `size` | 只读 | 按更新时间倒序列出课件元数据与 Canvas 预览链接 |
-| `fudan_elearning_read_file` | `course_id`、`file_id`，可选 `first_page`、`page_count` | 读取课内 PDF 的分页文本（最多 3 页、5 MiB，需服务端安装 Poppler 的 `pdftotext`；不支持 OCR） |
+| `fudan_elearning_read_file` | `course_id`、`file_id`，可选 `first_page`、`page_count` | 只读 | 读取课内 PDF 的分页文本（最多 3 页、5 MiB，需服务端安装 Poppler 的 `pdftotext`；不支持 OCR） |
 
 ### 3. 校园空间与生活（`campus` 模块 · 11 项）
 
@@ -457,8 +468,8 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 | :--- | :--- | :---: | :--- |
 | `fudan_classroom_availability` | `day`, `building`, `room`, `start_period`/`end_period` 或 `start_time`/`end_time` | 只读 | 复旦内网「在线课表」，列出无排课、已排课及状态未知教室 |
 | `fudan_library_occupancy` | `keyword`（可选） | 只读 | 复旦各图书馆当前实时在馆人数、剩余可进人数与开放时间（**无需登录**） |
-| `fudan_library_seats` | `day`, `area_id`, `library_name`, `start_time`, `end_time`, `limit` | 只读 | 图书馆空间预约系统，支持分步查馆区、时段与空座 |
-| `fudan_library_book_seat` | `day`, `area_id`, `start_time`, `end_time`, `seat` 或 `any_seat=true` | **写入** | 明确授权后预约指定座号或指定区域与时段内任意一个实时空座 |
+| `fudan_library_seats` | `day`, `area_id`, `library_name`, `start_time`, `end_time`, `limit`, `slot_id`（可选） | 只读 | 图书馆空间预约系统，支持分步查馆区、时段与空座 |
+| `fudan_library_book_seat` | `day`, `area_id`, `start_time`, `end_time`, `seat` 或 `any_seat`（设为 `true`）, `slot_id`（可选） | **写入** | 明确授权后预约指定座号或指定区域与时段内任意一个实时空座 |
 | `fudan_canteen_crowd` | `campus`（`邯郸`/`枫林`/`江湾`/`张江`） | 只读 | 复旦「食堂情况」实时就餐人数、容量与占用比例 |
 | `fudan_dorm_electricity` | `records_limit`（默认 10）, `recharge_limit`（默认 10） | 只读 | 复旦宿舍当前剩余电量（度）、已用与总电量，及近期每日用电与电费充值历史 |
 | `fudan_bus_schedule` | `from_campus`, `to_campus`, `holiday`, `after_time` | 只读 | 复旦校区间校车时刻表（`zlapp.fudan.edu.cn`，默认按今天是否周末自动选择） |
@@ -473,30 +484,34 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 | :--- | :--- | :---: | :--- |
 | `fudan_ecard` | `action` (`balance`/`transactions`/`summary`), `start_day`, `end_day`, `page`, `pages`, `group_by`, `top_merchants` | 只读 | 查实时余额与卡状态（`balance`）、消费/充值/退款流水（`transactions`，默认近 30 天）或按月/日消费趋势与常消费商户汇总（`summary`，默认近 90 天） |
 
-### 5. 旦挞茶楼与课评（`forum` 模块 · 10 项）
+### 5. 旦挞茶楼与课评（`forum` 模块 · 11 项）
 
 | 工具名 | 核心参数 | 属性 | 数据源与说明 |
 | :--- | :--- | :---: | :--- |
 | `fudan_forum_latest` | `division_id`（默认 1）, `limit`（默认 5，上限 10）, `tag`（可选）, `before`（可选） | 只读 | 旦挞茶楼按最近回复活动排序读取最新帖子，支持按精确标签筛选并展示帖子标签；`before` 填上一页结果给出的时间，接着读更早的 |
 | `fudan_forum_search` | `keyword`, `limit`（默认 5，上限 20）, `scope` (`content`/`tags`), `offset` | 只读 | 旦挞茶楼搜正文（可用 `offset` 翻页）或搜标签（`scope=tags` 按关键词检索标签名与热度） |
 | `fudan_forum_divisions` | `keyword`（可选） | 只读 | 读取旦挞茶楼当前可见板块列表（`division_id`、板块名称与说明），支持按关键词筛选 |
-| `fudan_forum_thread` | `hole_id`, `limit`（默认 30，上限 50）, `offset` | 只读 | 旦挞茶楼单洞楼层分页读取（自动合并后端分页；首楼上限 20000 字，其余楼层节选上限 2000 字） |
-| `fudan_forum_messages` | `unread_only`（默认 `true`）, `limit`（默认 20，上限 50）, `offset` | 只读 | 读取旦挞茶楼个人通知消息（默认未读），返回关联洞号与楼层摘要 |
+| `fudan_forum_thread` | `hole_id`, `limit`（默认 30，上限 50）, `offset` | 只读 | 返回匿名昵称 `anonyname`、楼号 `ranking`（主楼为 0）、操作 ID `floor_id`、赞数 `likes` 和本人点赞状态 `liked`（自动合并后端分页；首楼上限 20000 字，其余楼层节选上限 2000 字） |
+| `fudan_forum_messages` | `unread_only`（默认 `true`）, `limit`（默认 20，上限 50）, `offset` | 只读 | 读取旦挞茶楼个人通知消息（默认未读），返回关联洞号、楼层摘要和回复人匿名昵称 |
 | `fudan_forum_my` | `kind` (`favorites`/`subscriptions`/`holes`/`floors`), `limit`（默认 10，上限 50，`holes` 上限 10）, `offset`, `before`（仅 `holes`） | 只读 | 查看个人茶楼收藏（`favorites`）、关注订阅（`subscriptions`）、我发的洞（`holes`，用 `before` 翻页）与我发的回复（`floors`） |
 | `fudan_forum_course_reviews` | `keyword` / `group_id` / `course_id`, `limit`（默认 10，上限 20） | 只读 | 查询旦挞课评（`danke.fduhole.com`），支持关键词检索课程（带 6 小时精简缓存）与查看往届评分和评价正文 |
 | `fudan_forum_picture` | `url` | 只读 | 看帖子正文 `![](…)` 里的一张图片，经 WebVPN 读取原图并以图片形式返回；支持 PNG、JPEG、GIF、WebP，单张上限 7 MiB |
 | `fudan_forum_reply` | `hole_id`, `content` | **写入** | 向指定茶楼洞号发送纯文本回复 |
 | `fudan_forum_post` | `content`, `tags`（可选，1–10 个）, `division_id`（默认 1） | **写入** | 在旦挞茶楼指定板块发布新帖；支持带标签（留空自动补「默认」），不确定结果时不自动重发 |
+| `fudan_forum_like` | `floor_id`, `liked`（默认 `true`） | **写入** | 经 WebVPN 点赞，`false` 取消点赞。原有点踩也会被清除。结果未知时不自动重发 |
 
 ### 6. 场馆任务与运行状态
 
-- `fudan_venue_grab_schedule` 按场地使用日期、场馆、候选时段登记，默认复用已保存的手机号。**它只登记，不会自己执行**：须先按 [定时抢场](deploy/venue.md#定时抢场) 配置系统定时任务，每天北京时间 06:56:30 启动执行端，07:00 放号时提交。没有检测到定时执行时，登记结果会提示。进入启动窗口后不再接受该批登记。
-- `fudan_venue_grab_status` 查看最近十条或指定任务。中断任务不自动重发，读取本人预约时按唯一匹配记录核对。
-- `fudan_venue_grab_cancel` 仅撤销尚未开始的本地任务。学校订单请用 `fudan_venue_cancel`。
-- 0.2.44 仍提供 41 个工具。发布工具清单时，教务、茶楼、eLearning 只描述对应操作可能返回的字段，服务端仍校验完整模型。查 DDL 用 `fudan_academic_overview` 的 assignments 视图，指定作业的要求直接用详情工具。已知 ID 优先传 ID，按名称查询优先复用短期课程目录。学期列表缓存 6 小时、教学周 30 分钟、开课目录 5 分钟、教学大纲 1 小时，按北京时间日期及专用配置隔离，传 `refresh=true` 可刷新。图书馆人数继续缓存 10 秒。以上列表和公开通知在 Linux 进程间共用同一个有界 SQLite 缓存，有效命中直接读取，未命中才按键加锁并复查。强刷失败时本次报告错误，旧记录仅在原有效期内可读；成功后原子替换，空结果或超限结果清除旧值。默认 cached 与详细 shared_entries 统一统计当前配置下有效的共享条目。无定时刷新，不保存成绩、个人课表或作业正文。
+| 工具名 | 核心参数 | 属性 | 数据源与说明 |
+| :--- | :--- | :---: | :--- |
+| `fudan_venue_grab_schedule` | `day`、`venue_name`、`times`、`phone`（可选） | **写入** | 按使用日期、场馆和候选时段登记任务，默认复用已保存的手机号。需另行启用[定时抢场](deploy/venue.md#定时抢场)，每天北京时间 06:56:30 启动执行端，07:00 放号时提交。进入启动窗口后不再接受该批登记 |
+| `fudan_venue_grab_status` | `task_id`（可选） | 只读 | 查看最近十条或指定任务。中断任务不自动重发，读取本人预约时按唯一匹配记录核对 |
+| `fudan_venue_grab_cancel` | `task_id` | **写入** | 仅撤销尚未开始的本地任务。学校订单请用 `fudan_venue_cancel` |
+| `fudan_system_status` | `probe`、`days`（均可选） | 只读 | 默认查看本地运行状态。指定 `probe` 可单独检查一个系统，`days` 可选 1、7、30 天 |
+
+- 发布工具清单时，教务、茶楼、eLearning 只描述对应操作可能返回的字段，服务端仍校验完整模型。查 DDL 用 `fudan_academic_overview` 的 assignments 视图，指定作业的要求直接用详情工具。已知 ID 优先传 ID，按名称查询优先复用短期课程目录。学期列表缓存 6 小时、教学周 30 分钟、开课目录 5 分钟、教学大纲 1 小时，按北京时间日期及专用配置隔离，传 `refresh=true` 可刷新。图书馆人数继续缓存 10 秒。以上列表和公开通知在 Linux 进程间共用同一个有界 SQLite 缓存，有效命中直接读取，未命中才按键加锁并复查。强刷失败时本次报告错误，旧记录仅在原有效期内可读；成功后原子替换，空结果或超限结果清除旧值。默认 cached 与详细 shared_entries 统一统计当前配置下有效的共享条目。无定时刷新，不保存成绩、个人课表或作业正文。
 - Linux 的专用目录内用权限 0600 的 `jwgl-direct.json` 复用教务域登录态，空闲窗口约 30 分钟。仅在教务实际读取成功、可延长至少 1 分钟或 Cookie 发生变化时更新。单次登录最多复用 60 分钟，同时服从学校会话实际有效期和 Cookie 到期时间。命中缓存不会延期，到期后下次访问清理。清除会话会一并移除。eLearning 已有会话可独立读取课程、课程动态和作业详情，失效后回到独占认证流程。课程动态的 `limit` 可选 1–50 条，截断时返回 `truncated=true`。
 - VPS 可用内存低于 240 MiB 时新进入的普通请求串行处理，低于 160 MiB 时暂停为普通请求新开浏览器。单个服务进程中同一只读工具在滚动 60 秒内连续三次返回 request_failed 后暂停 20 秒。场馆工具及抢场执行流程不参与上述限流。普通只读查询各阶段合计最多排队 15 秒，总执行预算（含排队）45 秒，日程汇总和文件阅读为 75 秒。取消后的清理可能另耗少量时间。状态探针、场馆、写入调用保留原有时限，不重放写入。
-- `fudan_system_status` 默认读取本地状态。可用 probe 指定 academic、library、venue、forum、ecard、elearning 或 canteen 之一进行只读实测。
 - 可在同一工具传 `days=1`、`7` 或 `30` 看分工具统计。全服务最多留最近 2,000 次记录，低频清理过期行。统计从 0.2.1 起单独记录，忽略早期夹杂测试的旧表。没有定时采集，记录不含参数、正文、账号和错误原文。磁盘忙时允许丢弃记录。
 - `ms` 统计服务端处理时间，含排队，不含 GPT 传输和日志写入。P50/P95 为扣除排队的现场调用耗时，排除缓存、合并等待及排队超时。浏览器统计仅含本进程发起的启动。网络累计仅覆盖 HTTP 会话适配器与通知请求，认证累计只覆盖教务 CAS 和 eLearning 对应登录步骤，并发时不能直接相加。服务内存含 cgroup 文件缓存，与进程 RSS 口径不同。
 - 校级及教务公开通知的列表跨连接复用 90 秒，可传 `refresh=true` 重新获取。最多 24 个键，单项上限 32 KiB。Linux 同一状态目录的公开通知列表最多同时发起两路查询。私人查询结果不进入该缓存。
@@ -569,7 +584,7 @@ uv run --no-sync python -m fdu_mcp login
 
 ### 第 4 步：选择启动方式与权限模式
 
-运行 `python -m fdu_mcp serve --ecard` 开放全部 41 项。追加 `--read-only` 后只注册 35 项只读工具。省略 --ecard 则少一项。deploy/stdio 及 stdio.cmd 默认只读。只有在用户明确要求写入时才调用相应工具，参数齐备后直接执行。旧客户端需刷新工具列表。
+运行 `python -m fdu_mcp serve --ecard` 开放全部 45 项。追加 `--read-only` 后只注册 37 项只读工具。省略 --ecard 则少一项。deploy/stdio 及 stdio.cmd 默认只读。只有在用户明确要求写入时才调用相应工具，参数齐备后直接执行。旧客户端需刷新工具列表。
 
 ## 🔌 接入各大 AI Agent / MCP 客户端
 
@@ -622,13 +637,13 @@ ChatGPT / Dot  ──▶  OpenAI Secure MCP Tunnel  ──▶  自托管主机�
 直接使用命令行注册（推荐先从只读 `academic` 模块或完整只读入口开始）：
 
 ```sh
-# 默认入口（含教务、校园空间与茶楼，40 个工具；加 --read-only 为 34 个）
+# 默认入口（含教务、校园空间与茶楼，44 个工具，加 --read-only 为 36 个）
 claude mcp add fudan-campus -- /绝对路径/to/fudan-campus-mcp/deploy/stdio
 
 # 若只需教务与 eLearning（18 个工具）
 claude mcp add fudan-campus -- /绝对路径/to/fudan-campus-mcp/deploy/stdio --module academic
 
-# 全功能读写模式（含图书馆/体育馆预约、茶楼回帖、校园卡，41 个工具）
+# 全功能读写模式（含图书馆/体育馆预约、茶楼回帖与点赞、校园卡，45 个工具）
 claude mcp add fudan-campus -- /绝对路径/to/fudan-campus-mcp/.venv/bin/python -m fdu_mcp serve --ecard
 ```
 

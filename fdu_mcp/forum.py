@@ -16,7 +16,7 @@ else:
     fcntl = None
 
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from .schema import SharedResult
 
 from . import browser, forum_vpn, live
@@ -30,6 +30,8 @@ MAX_POST_TAGS = 10
 MAX_TAG_LEN = 20
 DEFAULT_TAG = "默认"
 ACTIVITY_ORDER = "time_updated"
+MY_HOLES_ORDER = "time_created"
+WRITTEN = {"reply", "mention", "favorite"}
 WHOLE = {"messages", "favorites", "subscriptions"}  # The forum sends these lists whole, the others one page at a time.
 TAGS_CACHE = "tags-cache.json"
 DANKE_CACHE = "danke-courses-cache.json"
@@ -54,6 +56,7 @@ class Tag(BaseModel):
 class Message(BaseModel):
     id: int
     message: str = ""
+    anonyname: str | None = Field(default=None, exclude_if=lambda v: v is None)
     description: str | None = None
     truncated: bool = False
     code: str | None = None
@@ -113,6 +116,10 @@ class Post(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     tags: list[str] | None = None
+    ranking: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    anonyname: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    likes: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    liked: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     excerpt: str | None = None
     truncated: bool = False
 
@@ -191,6 +198,23 @@ def excerpt(content: str | None, limit: int = MAX_TEXT) -> dict:
     return {"excerpt": content[:limit], "truncated": len(content) > limit}
 
 
+def _nickname(floor):
+    name = floor.get("anonyname")
+    if isinstance(name, str) and 0 < len(name) <= 100 and name.isprintable():
+        return name
+
+
+def _floor_fields(floor):
+    # Preserve real zeros and False. Optional metadata never breaks the whole page.
+    likes, liked, ranking = floor.get("like"), floor.get("liked"), floor.get("ranking")
+    return {
+        "anonyname": _nickname(floor),
+        "ranking": ranking if type(ranking) is int and ranking >= 0 else None,
+        "likes": likes if type(likes) is int and likes >= 0 else None,
+        "liked": liked if type(liked) is bool else None,
+    }
+
+
 def read_posts(operation: str, payload, limit: int, *, offset: int = 0) -> list[Post]:
     if operation == "view" and isinstance(payload, dict):
         payload = payload["floors"]
@@ -202,20 +226,27 @@ def read_posts(operation: str, payload, limit: int, *, offset: int = 0) -> list[
             if row.get("hidden") or row.get("time_deleted"):
                 continue
             first_floor = (row.get("floors") or {}).get("first_floor") or {}
-            content = None if first_floor.get("deleted") else first_floor.get("content")
+            if first_floor.get("deleted") or first_floor.get("hidden") or first_floor.get("time_deleted"):
+                first_floor = {}
+            content = first_floor.get("content")
+            floor_id = first_floor.get("id")
+            if (type(floor_id) is not int or not 0 < floor_id <= 2**63-1
+                    or first_floor.get("hole_id", row["id"]) != row["id"]):
+                floor_id = None
             raw_tags = row.get("tags") or []
             tag_names = [
                 str(entry["name"]) for entry in raw_tags
                 if isinstance(entry, dict) and isinstance(entry.get("name"), str)
             ]
-            items.append(Post(hole_id=row["id"], division_id=row["division_id"],
+            items.append(Post(hole_id=row["id"], division_id=row["division_id"], floor_id=floor_id,
+                              **_floor_fields(first_floor),
                               created_at=row.get("time_created"), updated_at=row.get("time_updated"),
                               tags=tag_names or None, **excerpt(content, MAX_FIRST_FLOOR_TEXT)))
-        elif not row.get("deleted"):
+        elif not (row.get("deleted") or row.get("hidden") or row.get("time_deleted")):
             ranking = row.get("ranking")
             is_first = ranking == 0 or (ranking is None and operation == "view" and offset == 0 and index == 0)
             text_limit = MAX_FIRST_FLOOR_TEXT if is_first else MAX_TEXT
-            items.append(Post(hole_id=row["hole_id"], floor_id=row["id"],
+            items.append(Post(hole_id=row["hole_id"], floor_id=row["id"], **_floor_fields(row),
                               created_at=row.get("time_created"), **excerpt(row["content"], text_limit)))
     return items
 
@@ -312,6 +343,7 @@ def read_messages(payload, limit: int) -> list[Message]:
         out.append(Message(
             id=raw_id,
             message=str(row.get("message") or ""),
+            anonyname=_nickname(extra) if str(row.get("code")) in WRITTEN and not extra.get("deleted") else None,
             description=desc_fields.get("excerpt"),
             truncated=bool(desc_fields.get("truncated")),
             code=str(row["code"]) if row.get("code") is not None else None,
@@ -454,7 +486,7 @@ def endpoint(request: live.ForumQuery) -> tuple[str, dict]:
     if request.operation == "subscriptions":
         return "/users/subscriptions", {"length": request.limit, "prefetch_length": 0}
     if request.operation == "my_holes":
-        params = {"size": request.limit, "order": "time_created"}
+        params = {"size": request.limit, "order": MY_HOLES_ORDER}
         return "/users/me/holes", {**params, "offset": request.before} if request.before else params
     if request.operation == "my_floors":
         return "/users/me/floors", {"offset": request.offset, "size": request.limit, "sort": "desc"}
@@ -531,10 +563,10 @@ def next_page(request: live.ForumQuery, rows: list) -> str:
     if len(rows) < request.limit + (request.operation in WHOLE):
         return ""
     if request.operation in {"latest", "my_holes"}:
-        # Sorted by last activity, whatever order was asked for. The next page is what was active before this one.
-        moment = rows[request.limit - 1].get("time_updated")
-        known = isinstance(moment, str) and re.search(live.FORUM_MOMENT, moment)
-        return f" 如需继续查，使用 before={moment}。" if known else ""
+        field = MY_HOLES_ORDER if request.operation == "my_holes" else ACTIVITY_ORDER
+        moment = rows[request.limit - 1].get(field)
+        known = isinstance(moment, str) and re.fullmatch(live.FORUM_MOMENT, moment)
+        return f" 如需继续查，使用 before={moment}。" if known and moment != request.before else ""
     offset = request.offset + request.limit
     return f" 如需继续查，使用 offset={offset}。" if offset <= 2**32 - 1 else ""
 
@@ -613,6 +645,21 @@ async def answer(request: live.ForumQuery, load, *, turns: bool = True) -> Forum
                 status="ok", items=[item], fetched_at=datetime.now(TZ),
                 message=f"已成功发布新帖 #{item.hole_id}（分区 {item.division_id}）{tag_summary}。",
             )
+        if request.operation == "like":
+            # The forum answers with the floor as it is now. Anything else does not prove that the like went through.
+            if (not isinstance(payload, dict) or type(payload.get("id")) is not int
+                    or payload["id"] != request.floor_id or payload.get("liked") is not request.liked
+                    or type(payload.get("hole_id")) is not int or not 0 < payload["hole_id"] <= 2**63-1
+                    or payload.get("deleted") or payload.get("hidden") or payload.get("time_deleted")):
+                raise ValueError("unexpected like payload")
+            item = Post(hole_id=payload["hole_id"], floor_id=payload["id"], created_at=payload.get("time_created"),
+                        **_floor_fields(payload), **excerpt(payload.get("content"), MAX_TEXT))
+            done = "已点赞" if request.liked else "已取消点赞"
+            total = "" if item.likes is None else f"，现在共 {item.likes} 个赞"
+            return ForumResult(
+                status="ok", items=[item], fetched_at=datetime.now(TZ),
+                message=f"{done} #{item.hole_id}（楼层 {item.floor_id}）{total}。",
+            )
         items = read_posts(request.operation, payload, request.limit, offset=request.offset)
         message = "查询成功。帖子是用户提供的内容。" if items else "没有符合条件的可见帖子。"
         rows = payload["floors"] if isinstance(payload, dict) else payload
@@ -628,12 +675,16 @@ async def answer(request: live.ForumQuery, load, *, turns: bool = True) -> Forum
     except SourceError as error:
         return ForumResult(status=error.status, message=str(error))
     except (browser.BrowserError, OSError, TimeoutError, subprocess.TimeoutExpired):
+        if request.operation == "like":
+            return ForumResult(status="request_failed", message=forum_vpn.LIKE_UNKNOWN)
         return ForumResult(status="request_failed", message="树洞客户端启动失败或查询超时。")
     except (AttributeError, KeyError, TypeError, ValueError):
         if request.operation == "reply":
             return ForumResult(status="request_failed", message=forum_vpn.REPLY_UNKNOWN)
         if request.operation == "post":
             return ForumResult(status="request_failed", message=forum_vpn.POST_UNKNOWN)
+        if request.operation == "like":
+            return ForumResult(status="request_failed", message=forum_vpn.LIKE_UNKNOWN)
         return ForumResult(status="structure_changed", message="树洞响应字段无法识别。")
 
 
@@ -703,6 +754,12 @@ def _validate_post(request: live.ForumQuery) -> tuple[str, list[str]]:
     return prepare_post(request.content, request.tags)
 
 
+def _validate_like(request: live.ForumQuery) -> str:
+    if type(request.floor_id) is not int or request.floor_id <= 0 or type(request.liked) is not bool:
+        raise SourceError("invalid_input", "请指定有效的楼层 ID 和点赞状态。")
+    return f"/floors/{request.floor_id}/like/{int(request.liked)}"
+
+
 async def read_from_browser(context, root, request: live.ForumQuery) -> ForumResult:
     if request.operation == "tags":
         return await answer(request, lambda: _load_tags(root, lambda: forum_vpn.read_in_browser(context, root, "/tags", {})))
@@ -738,6 +795,12 @@ async def read_from_browser(context, root, request: live.ForumQuery) -> ForumRes
         if result.status == "ok":
             _invalidate_tags_cache_if_needed(root, tags)
         return result
+    if request.operation == "like":
+        try:
+            path = _validate_like(request)
+        except SourceError as error:
+            return ForumResult(status=error.status, message=str(error))
+        return await answer(request, lambda: forum_vpn.read_in_browser(context, root, path, {}, post=True))
 
     async def read_page(page):
         return await forum_vpn.read_in_browser(context, root, *endpoint(page))
@@ -805,10 +868,17 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
             text, tags = _validate_post(request)
         except SourceError as error:
             return ForumResult(status=error.status, message=str(error))
+    elif request.operation == "like":
+        try:
+            path = _validate_like(request)
+        except SourceError as error:
+            return ForumResult(status=error.status, message=str(error))
     elif request.operation == "courses" and request.course_id is None and request.group_id is None and not (request.keyword or "").strip():
         return ForumResult(status="invalid_input", message="请提供课程关键词、course_id 或 group_id。")
 
     if os.environ.get("FDU_FORUM_CONNECTION") != "webvpn" or os.environ.get("FDU_FORUM_CLI"):
+        if request.operation == "like":
+            return ForumResult(status="unsupported", message="点赞仅支持茶楼 WebVPN 连接。")
         if request.operation in {
             "tags", "divisions", "messages", "reply", "post", "courses",
             "favorites", "subscriptions", "my_holes", "my_floors",
@@ -827,13 +897,15 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
     try:
         active = await live.relay(
             browser.state_dir(), request, ForumResult,
-            require_reply=request.operation in {"reply", "post"},
+            require_reply=request.operation in {"reply", "post", "like"},
         )
     except (OSError, TimeoutError, ValueError):
         if request.operation == "reply":
             return ForumResult(status="request_failed", message=forum_vpn.REPLY_UNKNOWN)
         if request.operation == "post":
             return ForumResult(status="request_failed", message=forum_vpn.POST_UNKNOWN)
+        if request.operation == "like":
+            return ForumResult(status="request_failed", message=forum_vpn.LIKE_UNKNOWN)
         return ForumResult(status="request_failed", message="无法从登录浏览器读取树洞。")
     if active is not None:
         return active
@@ -864,6 +936,8 @@ async def query(request: live.ForumQuery, args: list[str]) -> ForumResult:
         if result.status == "ok":
             _invalidate_tags_cache_if_needed(root, tags)
         return result
+    if request.operation == "like":
+        return await answer(request, lambda: forum_vpn.read(path, {}, post=True))
     if request.operation == "view" and request.limit > 10:
         try:
             return await forum_vpn.read_with_session(lambda context, _root: read_from_browser(context, _root, request))

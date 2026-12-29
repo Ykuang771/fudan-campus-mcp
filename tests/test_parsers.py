@@ -107,6 +107,9 @@ class ExamTests(unittest.TestCase):
         self.assertEqual(first.ends_at.hour, 10)
         self.assertEqual(first.location, "虚构考场")
         self.assertEqual(first.sitting, "期末")
+        self.assertFalse(first.finished)
+        self.assertTrue(finished.finished)
+        self.assertNotIn("finished", finished.model_dump())
         self.assertIsNone(finished.date)
         self.assertIsNone(finished.location)
 

@@ -38,6 +38,7 @@ _FIELDS = {
     "forum_course_reviews": "course_groups course reviews",
     "forum_reply": "items",
     "forum_post": "items",
+    "forum_like": "items",
     "elearning_courses": "items",
     "elearning_course_updates": "items sources",
     "elearning_assignment_detail": "items",

@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import browser, course_index, elearning, http_session, live, parsers as p, published_exams, runtime, services
 from .course_index import matches as matches_course
@@ -34,6 +34,8 @@ class Entry(BaseModel):
     course_id: str | None = None
     assignment_id: str | None = None
     submission_status: elearning.SubmissionStatus | None = None
+    # Keep the school flag across the login relay even when the end time is missing.
+    finished: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Result(BaseModel):
@@ -62,7 +64,8 @@ def report(source, *, entries=None, error=None):
 def entries_between(items, start, end):
     return [Entry(category=item.category, title=item.title, source=item.source, date=item.date,
                   starts_at=item.starts_at, ends_at=item.ends_at, location=item.location,
-                  source_url=item.source_url, course_code=item.course_code)
+                  source_url=item.source_url, course_code=item.course_code,
+                  finished=item.finished)
             for item in items if item.date is not None and start <= item.date <= end]
 
 
@@ -247,14 +250,29 @@ def assemble(start, end, items, reports):
     return Result(status=status, start_date=start, end_date=end, items=items, sources=reports)
 
 
-def todo_view(result, *, overdue_before=None):
+def _as_beijing(moment):
+    return moment.replace(tzinfo=p.TZ) if moment.tzinfo is None else moment.astimezone(p.TZ)
+
+
+def _exam_finished(item, now):
+    if item.finished:
+        return True
+    if item.ends_at is not None:
+        return _as_beijing(item.ends_at) <= now
+    exam_day = _as_beijing(item.starts_at).date() if item.starts_at is not None else item.date
+    return exam_day < now.date()
+
+
+def todo_view(result, *, overdue_before=None, now=None):
     items = [item if item.submission_status is not None else item.model_copy(update={"submission_status": "unknown"})
              for item in result.items if item.category == "作业截止"
              and item.submission_status not in ("submitted", "not_required")]
     if overdue_before is not None:
         items = [item for item in items if item.due_at is not None and item.due_at < overdue_before]
     else:
-        items.extend(item for item in result.items if item.category == "普通课程考试")
+        current = _as_beijing(datetime.now(p.TZ) if now is None else now)
+        items.extend(item for item in result.items
+                     if item.category == "普通课程考试" and not _exam_finished(item, current))
     reports = [row for row in result.sources if row.source != p.COURSES]
     filtered = assemble(result.start_date, result.end_date, items, reports)
     filtered.view = "todo"
