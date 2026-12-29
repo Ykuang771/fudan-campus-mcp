@@ -119,6 +119,39 @@ class TermCacheTests(IsolatedAsyncioTestCase):
                 self.assertEqual((data["semester_id"], data["week"]), ("7", 2))
         self.assertNotIn(b"private page", (self.root / public_cache.DATABASE).read_bytes())
 
+    async def test_grade_identity_always_live_and_only_term_names_reused(self):
+        from fdu_mcp import student_record
+        self.addCleanup(runtime.managed.reset, runtime.managed.set(True))
+        self.terms[1]["7"].update(nameZh="本学期", unknown="private test value")
+        ctx = SimpleNamespace(verified_terms=self.terms)
+        responses = ['{"studentTableVms":[{"id":11,"code":"first-test"}]}',
+                     '{"studentTableVms":[{"id":22,"code":"second-test"}]}']
+        with (patch.object(services, "timetable_page", side_effect=AssertionError("extra term page")),
+              patch.object(browser, "get_body", side_effect=responses) as fetch):
+            a = await student_record._load_student_context(ctx, None, self.root)
+            b = await student_record._load_student_context(ctx, None, self.root)
+        self.assertEqual(a[1:], (11, "first-test", {"7": "本学期"}, ["7"]))
+        self.assertEqual(b[1:], (22, "second-test", {"7": "本学期"}, ["7"]))
+        self.assertEqual(fetch.await_count, 2)
+        raw = (self.root / public_cache.DATABASE).read_bytes()
+        for private in (b"private test value", b"first-test", b"second-test", b"studentTableVms"):
+            self.assertNotIn(private, raw)
+
+    async def test_record_cache_incomplete_labels_and_refresh_use_live_selection(self):
+        self.addCleanup(runtime.managed.reset, runtime.managed.set(True))
+        ctx = SimpleNamespace()
+        with (patch.object(services, "timetable_terms", return_value=self.terms) as get,
+              patch.object(services, "_validated_terms", return_value=(("7", None, 1), [
+                  SimpleNamespace(id="7", name=None)])) as cached):
+            await services.student_terms(ctx, None, browser.JWGL, self.root)
+            for page, base in [(object(), browser.JWGL), (None, "https://example.edu")]:
+                await services.student_terms(ctx, page, base, self.root)
+            await services.student_terms(SimpleNamespace(verified_terms=self.terms), None, browser.JWGL, self.root)
+            self.addCleanup(runtime.refreshing.reset, runtime.refreshing.set(True))
+            await services.student_terms(ctx, None, browser.JWGL, self.root)
+            self.assertEqual(get.await_count, 5)
+            cached.assert_called_once()
+
     async def test_live_table_reuses_only_default_term_and_never_caches_table(self):
         services._seed_terms(self.root, self.scope, self.terms, self.now)
         self.addCleanup(runtime.managed.reset, runtime.managed.set(True))

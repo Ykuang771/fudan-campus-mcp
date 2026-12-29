@@ -386,9 +386,8 @@ async def _load_student_context(context, page, root):
     if not routes.get("jwgl"):
         raise browser.login_required()
     base = browser.configured_jwgl(routes)
-    terms = await services.timetable_terms(context, page, base, root=root, seed=False)
-    names, ordered_ids = _semester_names(terms[1])
-    semester_id, _ = p.resolve_semester(*terms)
+    semester_id, entries = await services.student_terms(context, page, base, root)
+    names, ordered_ids = _semester_names(entries)
     url = base + browser.TIMETABLE_PATH
     body = await browser.get_body(context, f"{url}/semester/{semester_id}/print-data", url)
     table = p.student_table(body)

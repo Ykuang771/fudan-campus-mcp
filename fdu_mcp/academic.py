@@ -116,7 +116,7 @@ def semester_result(default, entries, now):
         monday = None
         with suppress(ValueError):
             monday = parsers.teaching_monday(entry.get("startDate"))
-        semesters.append(Semester(id=ident, name=plain(entry.get("name")), teaching_start=monday,
+        semesters.append(Semester(id=ident, name=plain(entry.get("nameZh")) or plain(entry.get("name")), teaching_start=monday,
                                   current=ident == current, end_date=semester_boundary(entry)))
     semesters.sort(key=lambda item: item.teaching_start or date.min, reverse=True)
     week = week_result(now.date(), current, start, semester_boundary(entries[current]))

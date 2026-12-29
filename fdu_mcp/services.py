@@ -252,7 +252,7 @@ async def timetable_terms(context, page, base, *, root=None, seed=True):
     return terms
 
 
-def _cached_term(root):
+def _validated_terms(root):
     """Only use an unambiguous, current term for a subsequent live print-data request."""
     from . import academic
     name = "fudan_jw_semesters"
@@ -278,13 +278,37 @@ def _cached_term(root):
             return None
         week = academic.week_result(result.day, current.id, start, current.end_date).week
         if week and week <= 53 and week == result.week:
-            return current.id, start, week
+            return (current.id, start, week), terms
     return None
 
 
+def _cached_term(root):
+    hit = _validated_terms(root)
+    return hit[0] if hit else None
+
+
+def _reuse_allowed(context, page, base, root):
+    return (page is None and root and runtime.managed.get() and base == b.JWGL
+            and not runtime.refreshing.get() and not getattr(context, "verified_terms", None))
+
+
+async def student_terms(context, page, base, root):
+    """Reuse only dated public term metadata. Identity always comes from live print-data."""
+    if _reuse_allowed(context, page, base, root):
+        hit = await asyncio.to_thread(_validated_terms, root)
+        if hit:
+            (current, _, _), terms = hit
+            names = {t.id: {"name": t.name} for t in terms
+                     if t.name and t.name.strip() and t.id.isascii() and t.id.isdigit()}
+            if len(names) == len(terms):
+                return current, names
+    terms = await timetable_terms(context, page, base, root=root)
+    current, _ = p.resolve_semester(*terms)
+    return current, terms[1]
+
+
 async def _table_term(context, page, base, wanted, root, *, infer_week=False):
-    if (wanted is None and page is None and root and runtime.managed.get() and base == b.JWGL
-            and not getattr(context, "verified_terms", None)):
+    if wanted is None and _reuse_allowed(context, page, base, root):
         hit = await asyncio.to_thread(_cached_term, root)
         if hit:
             return hit
