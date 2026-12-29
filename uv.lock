@@ -249,7 +249,7 @@ wheels = [
 
 [[package]]
 name = "fudan-course-mcp"
-version = "0.2.58"
+version = "0.2.59"
 source = { virtual = "." }
 dependencies = [
     { name = "beautifulsoup4" },

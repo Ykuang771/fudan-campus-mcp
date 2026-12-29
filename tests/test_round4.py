@@ -47,6 +47,54 @@ class RoundFourTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.2)
         self.assertIsNone(runtime._queue.get())
 
+    def test_nullable_output_compaction_keeps_constraints(self):
+        from jsonschema import Draft202012Validator
+        null = {"type": "null"}
+        for branch, should_shorten in [
+            ({"type": "string"}, True),
+            ({"type": "string", "format": "date"}, True),
+            ({"type": "array", "items": {"type": "integer"}}, True),
+            ({"type": "object", "additionalProperties": {"type": "string"}}, True),
+            ({"type": "integer", "minimum": 2}, False),
+            ({"enum": ["ok"], "type": "string"}, False),
+            ({"const": "x", "type": "string"}, False),
+            ({"$ref": "#/$defs/name"}, False)
+        ]:
+            prop = {"anyOf": [branch, null], "default": None}
+            orig = {"type": "object", "required": ["default"], "$defs": {"name": {"type": "string"}},
+                    "properties": {"default": prop}}
+            copy = dispatch.wire_schema(orig, result=True)
+            self.assertEqual(dispatch.wire_schema(orig), orig)
+            self.assertEqual("anyOf" not in copy["properties"]["default"], should_shorten)
+            self.assertEqual(copy["required"], ["default"])
+            left, right = Draft202012Validator(orig), Draft202012Validator(copy)
+            for value in [None, 0, 2, False, "x", "ok", "2026-10-01", [], [1], [False], {"a": 2}, {"a": "ok"}]:
+                row = {"default": value}
+                self.assertEqual(left.is_valid(row), right.is_valid(row), (branch, row))
+
+    async def test_catalog_minimization_preserves_all_input_and_output_fields(self):
+        from fdu_mcp.schema import published_result
+        def expand(node):
+            if isinstance(node, list):
+                return [expand(value) for value in node]
+            if not isinstance(node, dict):
+                return node
+            fields = {k: expand(v) for k, v in node.items() if not (k == "default" and v is None)}
+            kind = fields.get("type")
+            if isinstance(kind, list) and len(kind) == 2 and kind[1] == "null":
+                fields["type"] = kind[0]
+                return {"anyOf": [fields, {"type": "null"}]}
+            return fields
+        old, new = 0, 0
+        for tool in await self.server.list_tools():
+            raw = self.server._catalog[tool.name]
+            self.assertEqual(tool.inputSchema, dispatch.wire_schema(raw.inputSchema))
+            former = published_result(tool.name, dispatch.wire_schema(raw.outputSchema))
+            self.assertEqual(expand(tool.outputSchema), expand(former), tool.name)
+            old += len(json.dumps(former))
+            new += len(json.dumps(tool.outputSchema))
+        self.assertLess(new, old * 0.9)
+
     async def test_timeout_releases_locks_and_inflight(self):
         async def slow(*args):
             await asyncio.Event().wait()

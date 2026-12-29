@@ -62,20 +62,34 @@ def metrics(days=None):
     return performance.history(browser.state_dir(), days)
 
 
-def wire_schema(schema):
-    """Drop generated presentation labels only, including in nested definitions."""
+def wire_schema(schema, *, result=False):
+    """Minimize the published copy without changing input defaults or server validation."""
     if not isinstance(schema, dict):
         return schema
+    # JSON Schema accepts a union of types. Only shorten simple nullable output
+    # fields. A reference, enum or const may independently prohibit null.
+    if result and "anyOf" in schema and schema.keys() <= {"anyOf", "default", "title"}:
+        cases = schema["anyOf"]
+        if (isinstance(cases, list) and len(cases) == 2 and cases[1] == {"type": "null"}
+                and isinstance(cases[0], dict) and cases[0].get("type") in
+                ("string", "integer", "number", "boolean", "array", "object")
+                and cases[0].keys() <= {"type", "format", "items", "additionalProperties"}
+                and schema.get("default") is None):
+            inner = wire_schema(cases[0], result=True)
+            inner["type"] = [inner["type"], "null"]
+            return inner
     out = {}
     for key, item in schema.items():
         if key == "title" and isinstance(item, str):
             continue
+        if result and key == "default" and item is None:
+            continue
         if key in ("properties", "$defs", "patternProperties", "dependentSchemas"):
-            out[key] = {k: wire_schema(v) for k, v in item.items()}
+            out[key] = {k: wire_schema(v, result=result) for k, v in item.items()}
         elif key in ("oneOf", "allOf", "anyOf", "prefixItems"):
-            out[key] = [wire_schema(v) for v in item]
+            out[key] = [wire_schema(v, result=result) for v in item]
         elif key in ("items", "additionalProperties", "not", "if", "then", "else", "contains"):
-            out[key] = wire_schema(item)
+            out[key] = wire_schema(item, result=result)
         else:
             out[key] = item
     return out
@@ -97,7 +111,7 @@ class CampusMCP(FastMCP):
         if serving:
             self._published = tuple(t.model_copy(update={
                 "inputSchema": wire_schema(t.inputSchema),
-                "outputSchema": published_result(t.name, wire_schema(t.outputSchema)),
+                "outputSchema": published_result(t.name, wire_schema(t.outputSchema, result=True)),
             }) for t in tools)
         self._catalog = {tool.name: tool for tool in tools}
         self._profile = asyncio.Lock()
@@ -266,7 +280,7 @@ class CampusMCP(FastMCP):
                     detail["auto_cancel"] = guard
         if health_status == "partial":
             detail = {**(detail or {}), "task_counts": "任务库暂时无法读取，任务数量未知。"}
-        return Health(status=health_status, version="0.2.58", diagnostics=detail, rss_kib=rss, task_counts=counts,
+        return Health(status=health_status, version="0.2.59", diagnostics=detail, rss_kib=rss, task_counts=counts,
                       browser_active=bool(browser._idle_pool and browser._idle_pool.context),
                       pending=max(0,len(self._pending)-1), cached=cached,
                       recent={k:v for k,v in history.items() if k in self._catalog}, probe=info)
