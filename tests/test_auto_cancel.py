@@ -23,6 +23,17 @@ def seat(**changes):
                  "timelist": [{"statusName": "预约"}]}, **changes)
 
 
+def current(row, **changes):
+    return dict({"id": row["id"], "status": row["status"], "statusName": row["statusName"],
+                 "type": 1, "oksign": 1, "signIn": "0", "signOut": "0", "flag_leave": 0,
+                 "space_id": str(row["space"]), "spaceName": row["name"],
+                 "beginTime": row["beginTime"], "endTime": row["endTime"]}, **changes)
+
+
+def targets(row, minutes=30):
+    return guard.seat_targets([row], minutes, [current(row)])
+
+
 def booking(**changes):
     verdict = {"allowed": True, "status": 3, "status_name": "已预约", "limit_min": None, "forced_all": False}
     periods = [{"detail_id": 600+i, "date": "2026-12-29", "start_time": f"{14+i}:00:00",
@@ -42,7 +53,7 @@ class Rules(unittest.TestCase):
     def test_library_uses_cancel_rule_not_grace(self):
         minutes = guard.seat_minutes(RULE)
         self.assertEqual(minutes, 30)
-        t, = guard.seat_targets([seat()], minutes)
+        t, = targets(seat(), minutes)
         self.assertEqual(t.due, START+timedelta(minutes=28))
         self.assertFalse(t.in_window(t.due-timedelta(seconds=1)))
         self.assertTrue(t.in_window(t.due))
@@ -53,7 +64,7 @@ class Rules(unittest.TestCase):
                 guard.seat_minutes(bad)
 
     def test_seat_time_seconds_and_year_from_order(self):
-        t, = guard.seat_targets([seat(beginTime="2026-12-29 14:00:32")], 30)
+        t, = targets(seat(beginTime="2026-12-29 14:00:32"))
         self.assertEqual(t.due.second, 32)
         self.assertEqual(t.start.year, 2026)
 
@@ -63,10 +74,34 @@ class Rules(unittest.TestCase):
                      dict(beginTime="bad"), dict(day="12-27"), dict(id=True),
                      dict(timelist=[{"statusName": "签到"}]), dict(statusName=None)]:
             with self.subTest(data=data):
-                self.assertFalse(list(guard.seat_targets([seat(**data)], 30)))
+                self.assertFalse(list(targets(seat(**data))))
         r = seat()
         del r["signInTime"]
-        self.assertFalse(list(guard.seat_targets([r], 30)))
+        self.assertFalse(list(targets(r)))
+
+    def test_seat_status_transition_and_home_veto(self):
+        row = seat(status="9", statusName="预约成功", cancel=0)
+        del row["oksign"]
+        t, = targets(row)
+        self.assertEqual(t.due, START + timedelta(minutes=28))
+        for changes in ({"oksign": "0"}, {"signIn": "1"}, {"signOut": 1}, {"flag_leave": 1},
+                        {"id": "322"}, {"type": 2}, {"status": 3}, {"statusName": "使用中"},
+                        {"space_id": "13"}, {"spaceName": "013"}, {"beginTime": ""}, {"endTime": None}):
+            with self.subTest(changes=changes):
+                self.assertFalse(list(guard.seat_targets([row], 30, [current(row, **changes)])))
+        for active in ([], [current(row), current(row)]):
+            self.assertFalse(list(guard.seat_targets([row], 30, active)))
+
+    def test_booking_receipt_includes_fresh_cancel_flag(self):
+        from types import SimpleNamespace
+        row = seat(status="2", statusName="预约成功", cancel=1, createTime="2026-12-29 14:00:00",
+                   end="21:59", nameMerge="示例馆-阅览室")
+        del row["oksign"]
+        req = SimpleNamespace(day="2026-12-29", start_time="14:00", end_time="22:00", seat="012")
+        area = SimpleNamespace(library="示例馆", room="阅览室")
+        self.assertTrue(library.receipt_appointment([row], area, req, START).can_cancel)
+        row["signInTime"] = "2026-12-29 14:00:00"
+        self.assertFalse(library.receipt_appointment([row], area, req, START).can_cancel)
 
     def test_sport_period_limits(self):
         r = booking()
@@ -112,7 +147,7 @@ class Execution(unittest.IsolatedAsyncioTestCase):
         self.db = sqlite3.connect(self.root / guard.DB)
         self.addCleanup(self.db.close)
         guard.setup(self.db, START)
-        self.target, = guard.seat_targets([seat()], 30)
+        self.target, = targets(seat())
         self.at = self.target.due
         self.submit = AsyncMock(return_value=True)
 
@@ -126,7 +161,7 @@ class Execution(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM attempts").fetchone(), (0,))
 
     async def test_second_read_sign_change_missing_and_ambiguous(self):
-        for rows in ([], [self.target]*2, list(guard.seat_targets([seat(name="014")], 30))):
+        for rows in ([], [self.target]*2, list(targets(seat(name="014")))):
             await self.invoke(AsyncMock(side_effect=[[self.target], rows]))
         self.submit.assert_not_awaited()
 
@@ -140,7 +175,7 @@ class Execution(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_not_awaited()
 
     async def test_wait_for_seconds(self):
-        self.target, = guard.seat_targets([seat(beginTime="2026-12-29 14:00:34")], 30)
+        self.target, = targets(seat(beginTime="2026-12-29 14:00:34"))
         async def advance(seconds):
             self.assertEqual(seconds, 34)
             self.at += timedelta(seconds=seconds)
@@ -192,6 +227,8 @@ class Execution(unittest.IsolatedAsyncioTestCase):
             if path == library.CANCEL_PATH:
                 self.assertEqual(json.loads(request.content), {"id": "321", "authorization": "bearerfixture"})
                 return httpx.Response(200, json={"code": 1})
+            if path == library.CURRENT_PATH:
+                return httpx.Response(200, json={"code": 1, "data": [current(seat())]})
             data = RULE if path == library.RULES_PATH else {"data": [seat()], "current_page": 1, "total": 1}
             return httpx.Response(200, json={"code": 1, "data": data})
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
@@ -200,8 +237,8 @@ class Execution(unittest.IsolatedAsyncioTestCase):
             async with guard.school(self.root, "library") as (read, submit):
                 result = await guard.process(read, submit, self.db, lambda: True, clock=lambda: self.at)
         self.assertEqual(result[0], "cancelled")
-        self.assertEqual(calls, [library.MY_SEAT_PATH, library.RULES_PATH, library.RULES_PATH,
-                                 library.MY_SEAT_PATH, library.CANCEL_PATH])
+        self.assertEqual(calls, [library.MY_SEAT_PATH, library.RULES_PATH, library.CURRENT_PATH,
+                                 library.RULES_PATH, library.MY_SEAT_PATH, library.CURRENT_PATH, library.CANCEL_PATH])
 
     async def test_login_failure_pauses_until_session_replacement(self):
         @asynccontextmanager

@@ -29,6 +29,7 @@ LIST_PATH = "/reserve/index/list"
 DATE_PATH = "/api/Seat/date"
 SEAT_PATH = "/api/Seat/seat"
 MY_SEAT_PATH = "/api/Member/seat"
+CURRENT_PATH = "/api/index/subscribe"
 RULES_PATH = "/api/index/booking_rules"
 CANCEL_PATH = "/api/Space/cancel"
 AREA_CACHE_TTL = 60
@@ -434,6 +435,11 @@ def receipt_appointment(data, area: Area, request: live.LibraryQuery, submitted_
             id=ident, location=location, seat=seat, day=request.day,
             start_time=start[:5], end_time=finish[:5], status=label,
             status_code=str(row.get("status", "")).strip() or None, created_at=created,
+            can_cancel=(str(row.get("status")) in {"1", "2", "9"}
+                        and label in {"预约成功", "已预约", "预约中", "未签到", "待签到"}
+                        and str(row.get("oksign", row.get("cancel"))) == "1"
+                        and row.get("signInTime", "missing") in (None, "")
+                        and row.get("cancelTime", "missing") in (None, "")),
         ))
     return matches[0] if len(matches) == 1 else None
 

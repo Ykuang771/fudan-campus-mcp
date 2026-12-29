@@ -92,13 +92,34 @@ def unsigned_seat(row):
             and row.get("cancelTime", "missing") in (None, "")
             and isinstance(events, list)
             and all(isinstance(e, dict) and e.get("statusName") in {"预约", "预约成功"} for e in events)
-            and yes(row.get("oksign", row.get("cancel")))
-            and ("cancel" not in row or yes(row["cancel"])))
+            and ("oksign" not in row or yes(row["oksign"]))
+            and (yes(row.get("cancel")) or
+                 (number(row["status"]) == 9 and no(row.get("cancel")))))
 
 
-def seat_targets(rows, minutes):
+def confirmed_seat(row, current):
+    # The H5 home screen uses oksign for the cancellation button. History's
+    # cancel can already be zero after status 2 -> 9 while that button is active.
+    if not isinstance(current, list):
+        raise ValueError("invalid current reservations")
+    matching = [item for item in current if number(item.get("type")) == 1
+                and number(item.get("id")) == number(row.get("id"))]
+    if len(matching) != 1:
+        return False
+    item = matching[0]
+    return (yes(item.get("oksign")) and no(item.get("signIn")) and no(item.get("signOut"))
+            and no(item.get("flag_leave")) and number(item.get("status")) == number(row["status"])
+            and item.get("statusName") == row["statusName"]
+            and number(row.get("space")) is not None
+            and number(item.get("space_id")) == number(row["space"])
+            and str(item.get("spaceName")) == str(row.get("name"))
+            and item.get("beginTime") == row.get("beginTime")
+            and item.get("endTime") == row.get("endTime"))
+
+
+def seat_targets(rows, minutes, current):
     for r in rows:
-        if not unsigned_seat(r):
+        if not unsigned_seat(r) or not confirmed_seat(r, current):
             continue
         start, end = timestamp(r.get("beginTime")), timestamp(r.get("endTime"))
         order = number(r.get("id"))
@@ -202,7 +223,8 @@ async def school(root, source):
                     return []
                 if minutes is None:
                     minutes = seat_minutes(await library.read_api(client, token, library.RULES_PATH, {}))
-                return list(seat_targets(rows, minutes))
+                current = await library.read_api(client, token, library.CURRENT_PATH, {})
+                return list(seat_targets(rows, minutes, current))
 
             async def release(t):
                 return await library.cancel_seat(client, token, str(t.order))
