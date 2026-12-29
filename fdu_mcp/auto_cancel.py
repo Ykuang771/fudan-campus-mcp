@@ -73,6 +73,12 @@ class Target:
         # Never persist school IDs, identifiers of seats, names or contact information.
         return hashlib.sha256(f"{self.source}/{self.order}/{self.detail}".encode()).hexdigest()
 
+    @property
+    def fingerprint(self):
+        fields = [self.key, self.start.isoformat(), self.end.isoformat(),
+                  self.deadline.isoformat(), self.resource]
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
 
 def seat_minutes(rules):
     """The school's seat clause is relative to the START. The check-in grace is separate."""
@@ -221,7 +227,7 @@ async def venue_page(root):
 
 
 @asynccontextmanager
-async def school(root, source):
+async def school(root, source, *, web_only=False):
     if source == "library":
         from . import library
         token = library.load_token(root)
@@ -252,7 +258,8 @@ async def school(root, source):
         from . import venue
         async with AsyncExitStack() as stack:
             page = None
-            discovered = False
+            # An independent fallback must not depend on the lightweight session.
+            discovered = web_only
 
             async def read_from(client):
                 async def fetch(n):
@@ -269,7 +276,7 @@ async def school(root, source):
                         rows = await read_from(client)
                     discovered = True
                     return rows
-                # process() only requests a second read for a due, unclaimed order.
+                # Both fallback reads and the write share a fresh authenticated page.
                 if page is None:
                     page = await stack.enter_async_context(venue_page(root))
                 return await read_from(page)
@@ -295,7 +302,25 @@ def setup(db, at):
         db.execute("""CREATE TABLE IF NOT EXISTS checks(
             source TEXT PRIMARY KEY, checked INTEGER, state TEXT, pending INTEGER, next INTEGER, stamp INTEGER)""")
         db.execute("CREATE TABLE IF NOT EXISTS renewals(source TEXT PRIMARY KEY, started INTEGER)")
-        db.execute("DELETE FROM attempts WHERE sent < ?", (int(at.timestamp()) - 7*86400,))
+        db.execute("""CREATE TABLE IF NOT EXISTS fallbacks(
+            key TEXT PRIMARY KEY, source TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            deadline INTEGER NOT NULL, sent INTEGER, outcome TEXT, prior TEXT)""")
+        cutoff = int(at.timestamp()) - 7*86400
+        db.execute("DELETE FROM attempts WHERE sent < ?", (cutoff,))
+        db.execute("DELETE FROM fallbacks WHERE deadline < ?", (cutoff,))
+
+
+def arm(db, pending, at):
+    # Persist eligibility before the primary read/write can fail. Never adopt old
+    # attempts on upgrade or silently retarget a changed reservation.
+    with db:
+        for t in pending:
+            if (t.deadline <= at + timedelta(minutes=1) or t.due > at + timedelta(minutes=16)
+                    or (t.source == "venue" and not number(t.resource))):
+                continue
+            db.execute("""INSERT OR IGNORE INTO fallbacks(key,source,fingerprint,deadline)
+                          SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE key=?)""",
+                       (t.key, t.source, t.fingerprint, int(t.deadline.timestamp()), t.key))
 
 
 def diagnostics(root):
@@ -304,6 +329,7 @@ def diagnostics(root):
         return {}
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=.1)) as db:
         out = {}
+        has_fallback = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fallbacks'").fetchone()
         for src, checked, state, pending, next_at in db.execute(
                 "SELECT source, checked, state, pending, next FROM checks"):
             last = db.execute("SELECT sent, outcome FROM attempts WHERE source=? ORDER BY sent DESC LIMIT 1",
@@ -313,6 +339,15 @@ def diagnostics(root):
                         datetime.fromtimestamp(next_at, TZ).isoformat()}
             if last:
                 out[src].update(last_attempt=datetime.fromtimestamp(last[0], TZ).isoformat(), outcome=last[1])
+            if has_fallback:
+                row = db.execute("""SELECT deadline, sent, outcome, prior FROM fallbacks
+                                    WHERE source=? AND outcome IS NOT NULL ORDER BY deadline DESC LIMIT 1""",
+                                 (src,)).fetchone()
+                if row:
+                    out[src]["last_fallback"] = {
+                        "deadline": datetime.fromtimestamp(row[0], TZ).isoformat(),
+                        "claimed_at": datetime.fromtimestamp(row[1], TZ).isoformat() if row[1] else None,
+                        "outcome": row[2], "primary_outcome": row[3]}
         return out
 
 
@@ -332,6 +367,8 @@ async def process(read, submit, db, unchanged, *, clock=now, sleep=asyncio.sleep
     wake = current + timedelta(minutes=15)
     if db is None:
         return "preview", len(pending), wake
+    if unchanged() and not protected(current):
+        arm(db, pending, current)
     status = "ok"
     for target in pending:
         if db.execute("SELECT 1 FROM attempts WHERE key=?", (target.key,)).fetchone():
@@ -360,7 +397,7 @@ async def process(read, submit, db, unchanged, *, clock=now, sleep=asyncio.sleep
                 async with asyncio.timeout(10):
                     outcome = "cancelled" if await submit(target) else "rejected"
             except Exception:
-                # A reply could have been lost. The durable 'unknown' row is intentional.
+                # No inline retry. Only a separately armed, reverified fallback can write.
                 return "unknown", len(pending), wake
         with db:
             db.execute("UPDATE attempts SET outcome=? WHERE key=?", (outcome, target.key))

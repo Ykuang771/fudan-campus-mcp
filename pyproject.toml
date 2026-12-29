@@ -1,6 +1,6 @@
 [project]
 name = "fudan-course-mcp"
-version = "0.2.50"
+version = "0.2.51"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [

@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the Fudan cancellation ledger in the last minute
+PartOf=fudan-auto-cancel.timer
+Requisite=fudan-auto-cancel.timer
+After=fudan-auto-cancel.timer
+
+[Timer]
+OnCalendar=*-*-* *:*:02
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=fudan-auto-cancel.timer

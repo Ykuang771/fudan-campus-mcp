@@ -28,6 +28,7 @@ from bs4 import BeautifulSoup
 from playwright.async_api import Error as BrowserError, async_playwright
 
 from . import credentials, runtime
+from .paths import state_dir
 from .parsers import SourceError
 
 JWGL = "https://fdjwgl.fudan.edu.cn"
@@ -42,16 +43,6 @@ WIN_COOKIE_SNAPSHOT = "win-session-cookies.dpapi"
 class ProfileBusy(SourceError):
     def __init__(self):
         super().__init__("request_failed", "专用浏览器正在登录或处理另一项查询，请稍后再试。")
-
-
-def state_dir() -> Path:
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/fudan-course-mcp"
-    if sys.platform == "win32":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        base = Path(local_app_data) if local_app_data else Path.home() / "AppData/Local"
-        return base / "fudan-course-mcp"
-    return Path.home() / ".local/state/fudan-course-mcp"
 
 
 def private_dir(path: Path) -> None:

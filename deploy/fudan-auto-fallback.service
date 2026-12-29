@@ -1,0 +1,21 @@
+[Unit]
+Description=Recheck still-eligible Fudan reservations before a single fallback
+Requisite=fudan-auto-cancel.timer
+After=fudan-auto-cancel.timer
+PartOf=fudan-auto-fallback.timer
+ConditionPathExists=/opt/fudan-course-mcp/fdu_mcp/auto_fallback.py
+
+[Service]
+Type=oneshot
+User=fdu-mcp
+WorkingDirectory=/opt/fudan-course-mcp
+ExecCondition=/bin/sh -c 'test "$$(/usr/bin/systemctl show -p ActiveState --value fudan-grab.service)" = inactive'
+ExecStart=/opt/fudan-course-mcp/.venv/bin/python -B -m fdu_mcp.auto_fallback --apply
+UMask=0077
+TimeoutStartSec=125
+Nice=15
+CPUQuota=80%
+MemoryMax=460M
+TasksMax=160
+PrivateTmp=yes
+ProtectSystem=full

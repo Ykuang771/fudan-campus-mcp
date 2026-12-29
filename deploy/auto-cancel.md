@@ -11,6 +11,16 @@
 
 场馆到达撤销窗口且订单尚未处理时，启动临时浏览器进行最终核对。网页会话必须已登录，失效时仍受一次恢复限制。可用内存低于 450 MiB 或浏览器被占用时跳过本次网页操作，在仍有效的下一分钟重新检查。图书馆普通座位会交叉核对当前预约和历史记录。
 
+## 最后一分钟兜底（0.2.51）
+
+主服务发现符合条件的预约后，在首次复核前最多 16 分钟内登记摘要和截止时刻。兜底定时器独立唤醒，空闲时只读本机 SQLite，不访问学校、不启动浏览器。主服务已确认成功的订单直接跳过。主服务未能提交、回执不明或被拒绝时，按下列条件处理。
+
+1. 最早在截止前 60 秒复核，距首次提交至少 15 秒。首次提交已在最后一分钟内的订单不再补发。剩余不超过 3 秒时不发起写入。
+2. 只用已有会话，兜底不主动登录。场馆用临时网页连续查两次，图书馆每次都交叉核对预约历史、取消规则和当前订单。订单号、场地或座位、时段和截止时间必须与登记时一致。已签到、不可取消、信息缺失、会话异常或状态不一致均不提交。
+3. 提交前在 SQLite 事务内再次检查主服务结果并占用唯一一次补救机会。即使进程意外退出或补救回执丢失，也不再补发。同一预约明细最多发出一次常规提交和一次补救。
+
+兜底只覆盖已经登记的预约。学校数据延迟、未及时发现订单、网络中断、浏览器被占用、抢场保护或主机离线都可能导致漏撤。两次查询不能消除最后一次查询与提交之间的时间差。确认不去时，建议尽早手动取消。
+
 ## 实测与核验
 
 2026-12-29 使用真实预约核验了以下流程。
@@ -21,9 +31,9 @@
 | 体育场馆首次测试 | 轻量提交没有明确回执，查单仍有效 | 最后一分钟通过独立网页兜底撤销 |
 | 体育场馆 0.2.50 复测 | 截止前 3 分钟预检并恢复会话，提前 2 分钟启动复核，主服务在同一网页提交 | 距截止 101 秒时主服务记录成功，学校订单显示已取消，独立兜底未提交 |
 
-提前 2 分钟指启动复核的目标时间。实际完成时间取决于会话、网页加载和学校响应。以上为单次实测结果。独立兜底仅用于实测，正式定时器不会对结果未知的写入自动重发。
+提前 2 分钟指启动复核的目标时间。实际完成时间取决于会话、网页加载和学校响应。以上为单次实测结果。0.2.50 的兜底是单次测试脚本。0.2.51 新增的独立服务使用模拟订单验证丢失回执、并发、进程中断和签到变化等情况。
 
-验收时请核对学校订单状态、服务日志和提交时间。诊断中的 `last_attempt` 是首次提交前记录的时间，不能用它推断学校确认撤销的时间。
+验收时请核对学校订单状态、服务日志和提交时间。诊断中的 `last_attempt` 和 `last_fallback.claimed_at` 分别在首次提交和兜底提交前记录，不能用它们推断学校确认撤销的时间。`last_fallback` 只显示最近一次实际复核或占用补救机会的记录。没有提交时 `claimed_at` 为空，`not_eligible` 表示没有找到匹配的可撤销时段，`unverified` 表示核验未完成。占用补救机会时会保留此前的 `primary_outcome`。
 
 ## 上线和停用
 
@@ -31,21 +41,26 @@
 
 ```sh
 .venv/bin/python -B -m fdu_mcp.auto_cancel
+.venv/bin/python -B -m fdu_mcp.auto_fallback
 ```
 
 示例 systemd 单元使用 `fdu-mcp` 和 `/opt/fudan-course-mcp`。确认账号与目录正确。单元中 `--apply` 开启真实取消，`--renew` 允许失效时使用已有 MCP 正常登录一次。只允许复用现有会话时去掉 `--renew`。服务沿用已有凭据机制，不需要单独配置密码。
 
 ```sh
 sudo install -m 0644 deploy/fudan-auto-cancel.service deploy/fudan-auto-cancel.timer /etc/systemd/system/
+sudo install -m 0644 deploy/fudan-auto-fallback.service deploy/fudan-auto-fallback.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now fudan-auto-cancel.timer
-systemctl list-timers fudan-auto-cancel.timer
-journalctl -u fudan-auto-cancel.service -n 20
+sudo systemctl enable --now fudan-auto-fallback.timer
+systemctl list-timers fudan-auto-cancel.timer fudan-auto-fallback.timer
+journalctl -u fudan-auto-cancel.service -u fudan-auto-fallback.service -n 20
 ```
 
-停用或回退前先执行以下命令。已成功取消的订单无法通过代码回退恢复。
+兜底每分钟第 2 秒唤醒，依赖主定时器启用，不依赖主进程执行成功。只停用兜底或回退到 0.2.50 时执行前两行。完全停用时执行全部命令。已成功取消的订单无法通过代码回退恢复。
 
 ```sh
+sudo systemctl disable --now fudan-auto-fallback.timer
+sudo systemctl stop fudan-auto-fallback.service
 sudo systemctl disable --now fudan-auto-cancel.timer
 sudo systemctl stop fudan-auto-cancel.service
 ```
@@ -55,4 +70,4 @@ sudo systemctl stop fudan-auto-cancel.service
 - 每分钟唤醒一次，图书馆常规每 5 分钟查一次。场馆在每刻钟前 3 分钟预查、前 2 分钟再查。已发现的订单按各自的目标分钟额外调度。发现稍晚时只在剩余可取消窗口内处理，到期不补发。主机离线、网络异常、临时预约、登录失效和学校规则变化均可能导致错过。
 - 抢场服务活动时不启动。北京时间 06:54 至 07:07 暂停，不在保护窗口前 3 分钟内启动会话恢复。常规检查不启动 Chromium。恢复串行执行，可用内存不足 450 MiB 或浏览器忙时延后。每次失效最多恢复一次，只有上次已成功恢复并查询后又出现新失效，才会在冷却期结束后再次尝试。场馆冷却 10 分钟，图书馆冷却 30 分钟。会话被主动清除时不重登。
 - `fudan_system_status(days=1)` 返回 `diagnostics.auto_cancel`。核对最近检查时间、符合条件的数量、下次计划检查时间和最近一次撤销结果。时间陈旧时请检查定时器。状态 `login_required`、`session_required`、`renewal_failed` 或持续停在 `renewing` 表示已暂停，需通过平时的 MCP 查询更新对应会话。验证码或登录失败时不会循环尝试。
-- `cancelled` 表示学校确认撤销，`rejected` 表示学校拒绝，`unknown` 表示结果不确定，请到学校核对。同一座位订单或场馆明细在提交前写入独立的 `auto-cancel.sqlite3`，保留 7 天用于防重，重启后不重发。只记录摘要、检查状态和时间，不存明文订单号、姓名、手机号或会话令牌。不要在定时器运行时删除此文件。
+- `cancelled` 表示学校确认撤销，`rejected` 表示学校拒绝，`unknown` 表示结果不确定，请到学校核对。`auto-cancel.sqlite3` 保留 7 天防重记录。主服务和兜底共享提交记录，重启不重置次数。只记录摘要、检查状态和时间，不存明文订单号、姓名、手机号或会话令牌。不要在定时器运行时删除此文件。
