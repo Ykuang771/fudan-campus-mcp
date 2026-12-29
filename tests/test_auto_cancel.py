@@ -209,21 +209,77 @@ class Execution(unittest.IsolatedAsyncioTestCase):
 
     async def test_send_one_venue_detail_never_whole_order(self):
         seen = []
+        calls = []
         class Page:
+            def __init__(self, kind):
+                self.kind = kind
+
             async def evaluate(self, script, arg):
+                calls.append((self.kind, "read" if isinstance(arg, str) else "write"))
                 if isinstance(arg, str):
                     return [200, json.dumps({"e": "OK", "d": {"data": [booking()], "page": 1, "total": 1}})]
                 seen.append(arg)
                 return [200, '{"e":"OK"}']
         @asynccontextmanager
         async def lightweight(*args, **kwargs):
-            yield Page()
-        with patch.object(venue, "lightweight", lightweight):
+            yield Page("list")
+            calls.append(("list", "close"))
+        @asynccontextmanager
+        async def web(*args, **kwargs):
+            yield Page("web")
+        with patch.object(venue, "lightweight", lightweight), patch.object(guard, "venue_page", web):
             async with guard.school(self.root, "venue") as (read, submit):
                 await guard.process(read, submit, self.db, lambda: True, clock=lambda: START-guard.LEAD)
+        self.assertEqual(calls, [("list", "read"), ("list", "close"), ("web", "read"), ("web", "write")])
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0][0], venue.APPOINTMENT_CANCEL_PATH)
         self.assertEqual(seen[0][1], {"appointment_id": "321", "appointment_detail_id": "[600]"})
+
+    async def test_venue_no_browser_when_early_and_no_write_when_signed_on_page(self):
+        @asynccontextmanager
+        async def lightweight(*args, **kwargs):
+            yield "list"
+        @asynccontextmanager
+        async def web(*args):
+            yield "web"
+        async def get(client, path):
+            record = booking()
+            if client == "web":
+                first(record)["sign_status"] = 1
+            return json.dumps({"e": "OK", "d": {"data": [record], "page": 1, "total": 1}})
+        with patch.object(venue, "lightweight", lightweight), patch.object(guard, "venue_page", side_effect=web) as opened, \
+             patch.object(venue, "page_get", side_effect=get), patch.object(venue, "cancel_details") as write:
+            async with guard.school(self.root, "venue") as (read, submit):
+                await guard.process(read, submit, self.db, lambda: True, clock=lambda: START-timedelta(minutes=8))
+                opened.assert_not_called()
+            async with guard.school(self.root, "venue") as (read, submit):
+                await guard.process(read, submit, self.db, lambda: True, clock=lambda: START-guard.LEAD)
+                opened.assert_called_once()
+            write.assert_not_called()
+
+    async def test_normal_writes_choose_browser_before_submission(self):
+        from types import SimpleNamespace
+        page = AsyncMock()
+        ctx = SimpleNamespace(new_page=AsyncMock(return_value=page), request=object())
+        for operation in ("book", "cancel"):
+            req = SimpleNamespace(operation=operation)
+            with patch.object(venue, "ready", new=AsyncMock()), patch.object(venue, "remember_session", new=AsyncMock()), \
+                 patch.object(venue, "authenticated_api") as api, patch.object(venue, "operate", new=AsyncMock(
+                     return_value=venue.Result(status="ok", message="ok"))) as operate:
+                result = await venue.read_in_browser(ctx, self.root, req)
+                api.assert_not_called()
+                operate.assert_awaited_once_with(page, req)
+                self.assertEqual(result.transport, "browser")
+
+    async def test_venue_final_read_never_runs_login_itself(self):
+        page = AsyncMock()
+        with patch.object(venue, "drop_stale_waf", new=AsyncMock()), \
+             patch.object(venue, "wait_auth", new=AsyncMock(return_value="unauth")), \
+             patch.object(venue.credentials, "submit_password") as submit:
+            with self.assertRaises(venue.SourceError):
+                await venue.ready(page, object(), self.root, allow_login=False)
+            page.goto.assert_awaited_once()
+            submit.assert_not_called()
 
     async def test_library_consent_and_wire_fields(self):
         calls = []

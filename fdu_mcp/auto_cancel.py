@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sqlite3
-from contextlib import asynccontextmanager, closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -205,6 +205,22 @@ async def records(fetch):
 
 
 @asynccontextmanager
+async def venue_page(root):
+    """Final check and submission must share a live page. Renewal stays in renew_once."""
+    from . import browser, runtime, venue
+    with browser.profile_lock() as locked:
+        if locked != root or (runtime.available_mib() or 0) < 450:
+            raise browser.ProfileBusy()
+        async with browser.browser(root, user_agent=venue.CHROME_UA, extra_args=venue.WAF_ARGS) as ctx:
+            page = await ctx.new_page()
+            try:
+                await venue.ready(page, ctx, root, allow_login=False)
+                yield page
+            finally:
+                await page.close()
+
+
+@asynccontextmanager
 async def school(root, source):
     if source == "library":
         from . import library
@@ -234,17 +250,33 @@ async def school(root, source):
             yield seats, release
     else:
         from . import venue
-        async with venue.lightweight(root, monitor=True) as page:
-            if page is None:
-                raise venue.login_required()
+        async with AsyncExitStack() as stack:
+            page = None
+            discovered = False
 
-            async def appointments():
+            async def read_from(client):
                 async def fetch(n):
                     return venue.envelope(await venue.page_get(
-                        page, f"{venue.APPOINTMENT_PATH}?p={n}&pageSize=50&type=0"))
+                        client, f"{venue.APPOINTMENT_PATH}?p={n}&pageSize=50&type=0"))
                 return list(venue_targets(await records(fetch)))
 
+            async def appointments():
+                nonlocal page, discovered
+                if not discovered:
+                    async with venue.lightweight(root, monitor=True) as client:
+                        if client is None:
+                            raise venue.login_required()
+                        rows = await read_from(client)
+                    discovered = True
+                    return rows
+                # process() only requests a second read for a due, unclaimed order.
+                if page is None:
+                    page = await stack.enter_async_context(venue_page(root))
+                return await read_from(page)
+
             async def withdraw(t):
+                if page is None:
+                    raise RuntimeError("missing final venue check")
                 target = venue.Appointment(id=str(t.order), periods=[
                     venue.Period(detail_id=t.detail, date=t.start.date().isoformat(),
                                  label=f"{t.start:%H:%M}-{t.end:%H:%M}", can_cancel=True)])
@@ -383,7 +415,9 @@ async def scan(root, source, db):
             wake = at+timedelta(minutes=5)
     print(json.dumps({"source": source, "state": state, "eligible": pending}), flush=True)
     if db is not None:
-        next_at = next_scan(source, at, wake) if pending is not None else int(wake.timestamp())
+        # Timer ticks are minute-aligned. Rounding up a transient read error by
+        # a few seconds would miss the final minute of the cancellation window.
+        next_at = next_scan(source, at, wake) if pending is not None else int(wake.timestamp()) // 60 * 60
         with db:
             db.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?,?,?)",
                        (source, int(now().timestamp()), state, pending, next_at, version))
