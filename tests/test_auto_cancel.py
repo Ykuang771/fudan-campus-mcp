@@ -114,6 +114,12 @@ class Rules(unittest.TestCase):
         self.assertEqual([t.detail for t in guard.venue_targets([r])], [601])
 
     def test_sport_requires_owner_signs_and_no_forced_batch(self):
+        r = booking(sign_status=1)
+        r["appointment_time"]["groups"][0]["dates"][0]["periods"].pop()
+        r["appointment_time"]["period_count"] = 1
+        self.assertEqual([t.detail for t in guard.venue_targets([r])], [600])
+        first(r)["sign_status"] = 1
+        self.assertEqual(list(guard.venue_targets([r])), [])
         for data in [dict(is_creater=False), dict(is_group=1), dict(status=2), dict(sign_status=2),
                      dict(sign_status=None), dict(is_all_cancel=1), dict(is_cancel="0")]:
             with self.subTest(data=data):

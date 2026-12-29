@@ -140,7 +140,9 @@ def venue_targets(rows):
         info = r.get("appointment_time")
         if not (order and yes(r.get("is_creater")) and no(r.get("is_group"))
                 and number(r.get("status")) == 3 and r.get("status_name") == "已预约"
-                and no(r.get("sign_status")) and yes(r.get("is_cancel"))
+                # Orders use 1 for awaiting check-in and 2 for checked in.
+                # Periods have a separate 0/1 flag, checked below.
+                and number(r.get("sign_status")) in (0, 1) and yes(r.get("is_cancel"))
                 and isinstance(info, dict) and no(info.get("has_more"))):
             continue
         periods = [(day, p) for group in info["groups"] for day in group["dates"]
