@@ -136,6 +136,7 @@ class AcademicQuery(BaseModel):
 
     source: Literal["academic"]
     operation: Literal["semesters", "lessons", "syllabus", "selected", "week"]
+    include_credits: bool = False
     semester_id: str | None = Field(default=None, pattern=r"^[0-9]{1,10}$")
     lesson_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,17}$")
     keyword: str | None = Field(default=None, min_length=1, max_length=100)

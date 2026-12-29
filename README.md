@@ -19,6 +19,14 @@
 
 本分支由 [Ykuang771](https://github.com/Ykuang771) 基于 [Lucasuiii 的原项目](https://github.com/Lucasuiii/fudan-campus-mcp) 维护，保留 MIT 许可证和原作者署名。服务器同时承担网络出口和校园 MCP。MCP 按需查询学校服务，不需要为提速运行后台轮询，也不需要单独的数据库服务。本文档不包含私人连接参数。
 
+### 0.2.54 · 2026-12-30
+
+已选课直接返回任课教师、课程代码和教学班 `lesson_id`，后者可直接用于 `fudan_jw_syllabus`，省去按名称搜索和人工辨别同名教学班。默认复用课表，不增加请求。
+
+需要学分时传 `include_credits=true`。课表缺学分时最多额外读取一次本人培养方案。课程代码和名称均精确一致、不同模块所列学分不冲突时才提供 `program_credits`。保留课表原值 `credits`，另列的方案学分不代表已获学分。无法确认时说明缺失门数。
+
+回退点为 `v0.2.53`。
+
 ### 0.2.53 · 2026-12-30
 
 - `fudan_jw_grades(view="rank")` 直接查累计官方 GPA、同年级院系名次与专业名次。按学期传 `semester_id`，自定义区间改用 `rank_start_semester` 和 `rank_end_semester`。两个排名人数分别读取学校返回的统计总数。学校当前 GPA 页未提供全校排名。
@@ -449,7 +457,7 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 | `fudan_course_exams` | `include_finished`（默认 `false`） | 只读 | 教务「我的考试」为主，并补充已核实学期的教务公开排考 PDF 条目 |
 | `fudan_jw_semesters` | 可选 `refresh` | 只读 | 学期列表和当前学期 ID，附北京时间今天的教学周和起止日期，超出已知范围时不返回周次 |
 | `fudan_jw_teaching_week` | `day`（默认今天）, `semester_id`, `refresh`（可选） | 只读 | 按北京时间定位指定日期所属教学周及周一至周日范围 |
-| `fudan_jw_selected_courses` | `semester_id`（可选） | 只读 | 当前或指定学期已排课课程与教学班代码 |
+| `fudan_jw_selected_courses` | `semester_id`, `include_credits`（可选） | 只读 | 已排课课程、教师、课程代码和可查大纲的教学班 ID，可选培养方案参考学分 |
 | `fudan_jw_lessons` | `keyword`, `semester_id`, `page`, `size`, `refresh`（可选） | 只读 | 本科全校开课查询（教学班 ID、教师、学分、限选/已选人数、考核方式、授课语言等） |
 | `fudan_jw_syllabus` | `lesson_id`, `refresh`（可选） | 只读 | 读取指定教学班的教学大纲与考核方式 |
 | `fudan_jw_grades` | `view`（grades/rank/compare）, `semester_id`（可选）, `include_rank`（默认 `true`）, `rank_start_semester`, `rank_end_semester` | 只读 | 本科各学期课程成绩、学分、绩点、加权 GPA，以及官方实时 GPA、院系排名、专业排名与学期区间排名 |

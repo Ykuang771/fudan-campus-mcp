@@ -555,7 +555,7 @@ async def read_grades(context, root, request: live.GradesQuery, *, api_only=Fals
 # ------------------------------------------------------------ curriculum parsing
 
 
-def _extract_tables(html: str) -> list[tuple[str | None, list[str], list[list[str]]]]:
+def _extract_tables(html: str, *, row_limit: int | None = 200) -> list[tuple[str | None, list[str], list[list[str]]]]:
     soup = BeautifulSoup(html, "html.parser")
     tables = []
     for table in soup.find_all("table"):
@@ -571,7 +571,7 @@ def _extract_tables(html: str) -> list[tuple[str | None, list[str], list[list[st
             continue
         header_idx = th_row_idx if th_row_idx is not None else 0
         header = raw_rows[header_idx]
-        body_rows = [r for i, r in enumerate(raw_rows) if i != header_idx][:200]
+        body_rows = [r for i, r in enumerate(raw_rows) if i != header_idx][:row_limit]
         caption_el = table.find("caption")
         caption = _text(caption_el.get_text(" ", strip=True)) if caption_el else None
         if not caption:
@@ -579,6 +579,27 @@ def _extract_tables(html: str) -> list[tuple[str | None, list[str], list[list[st
             caption = _text(prev.get_text(" ", strip=True)) if prev else None
         tables.append((caption, header, body_rows))
     return tables
+
+
+def program_credits(html: str) -> dict[tuple[str, str], float]:
+    """Accept only a unique code, name and credit across all module rows."""
+    matches = {}
+    found = False
+    for _, header, rows in _extract_tables(html, row_limit=None):
+        labels = ("代码", "名称", "学分")
+        if "完成学分" not in header or not all(header.count(col) == 1 for col in labels):
+            continue
+        found = True
+        code, name, credit = (header.index(col) for col in labels)
+        for row in rows:
+            if len(row) != len(header) or not row[code] or not row[name]:
+                continue
+            key = row[code], row[name]
+            matches.setdefault(key, set()).add(_num(row[credit]))
+    if not found:
+        raise p.changed("培养方案缺少课程学分表。")
+    return {key: value for key, values in matches.items() if len(values) == 1
+            for value in values if value is not None and value >= 0}
 
 
 def _tables_to_text(tables, max_chars: int = 9000) -> str:

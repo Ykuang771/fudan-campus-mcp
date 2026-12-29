@@ -55,7 +55,11 @@ class Assessment(BaseModel):
 class SelectedCourse(BaseModel):
     title: str
     lesson_code: str | None = None
+    lesson_id: str | None = None
+    course_code: str | None = None
+    teachers: list[str] | None = None
     credits: float | None = None
+    program_credits: float | None = None
 
 
 class Result(SharedResult):
@@ -201,12 +205,55 @@ def selected_courses(table):
         if isinstance(credits, str) and re.fullmatch(r"\d+(?:\.\d+)?", credits.strip()):
             credits = float(credits)
         credits = numeric(credits)
-        item = courses.setdefault((title, code), SelectedCourse(title=title, lesson_code=code))
+        ident = str(activity.get("lessonId", ""))
+        lesson_id = ident if NUMBER.fullmatch(ident) else None
+        key = (title, code, lesson_id if not code else None)
+        if key not in courses:
+            courses[key] = SelectedCourse(title=title, lesson_code=code)
+        item = courses[key]
+        course_code = plain(activity.get("courseCode"))
+        if ((lesson_id and item.lesson_id and lesson_id != item.lesson_id)
+                or (course_code and item.course_code and course_code != item.course_code)):
+            raise parsers.changed("同一教学班返回的课程代码或编号不一致。")
+        item.lesson_id = lesson_id or item.lesson_id
+        item.course_code = course_code or item.course_code
+        if isinstance(activity.get("teachers"), list):
+            for name in filter(None, map(plain, activity["teachers"])):
+                if item.teachers is None:
+                    item.teachers = []
+                if name not in item.teachers:
+                    item.teachers.append(name)
         if credits is not None:
             if item.credits is not None and item.credits != credits:
                 raise parsers.changed("同一教学班返回了不一致的学分。")
             item.credits = credits
     return list(courses.values())
+
+
+async def supplement_credits(context, base, table, courses):
+    from . import student_record
+    missing = [c for c in courses if c.credits is None]
+    if not missing:
+        return ""
+    notice = ""
+    wanted = [c for c in missing if c.course_code]
+    if wanted:
+        try:
+            url = f"{base}{student_record.PROGRAM_PAGE}/new-info/{parsers.student_id(table)}"
+            body = await browser.get_body(context, url, base + browser.TIMETABLE_PATH)
+            matches = student_record.program_credits(body)
+            for item in wanted:
+                item.program_credits = matches.get((item.course_code, item.title))
+        except parsers.SourceError as exc:
+            notice = f"培养方案学分未取得（{exc.status}）。"
+        except (browser.BrowserError, OSError, ValueError):
+            notice = "培养方案学分查询失败或超时。"
+    unresolved = sum(c.program_credits is None for c in missing)
+    if unresolved < len(missing):
+        notice += "program_credits 为当前培养方案参考值，不代表该学期已获学分。"
+    if unresolved:
+        notice += f"{unresolved} 门课程学分无法核实。"
+    return notice
 
 
 def parse_catalog(body):
@@ -345,8 +392,11 @@ async def read(context, root, request, *, api_only=False):
         if request.operation == "selected":
             table, sid, _ = await services.timetable_data(context, page, base, request.semester_id, root=root)
             courses = selected_courses(table)
+            message = "已读取课表中有排课的课程。"
+            if request.include_credits:
+                message += await supplement_credits(context, base, table, courses)
             return Result(status="ok" if courses else "empty", source=parsers.COURSES,
-                          message="已读取课表中有排课的课程。", semester_id=sid,
+                          message=message, semester_id=sid,
                           selected_courses=courses, fetched_at=datetime.now(parsers.TZ))
         endpoint = base + SEARCH
         default_catalog = (request.operation == "lessons" and request.semester_id is None

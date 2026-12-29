@@ -146,9 +146,10 @@ async def fudan_jw_curriculum() -> student_record.CurriculumResult:
 
 
 @server.tool(annotations=READ_ONLY)
-async def fudan_jw_selected_courses(semester_id: Semester | None = None) -> academic.Result:
-    """读取指定学期个人教务课表中的已排课课程与教学班代码。学分以学校响应为准。"""
-    return await academic.query(live.AcademicQuery(source="academic", operation="selected", semester_id=semester_id))
+async def fudan_jw_selected_courses(semester_id: Semester | None = None, include_credits: StrictBool = False) -> academic.Result:
+    """查本人已排课课程和教师。lesson_id 可直接查大纲。需要学分时传 include_credits=true，program_credits 为培养方案参考学分。"""
+    return await academic.query(live.AcademicQuery(source="academic", operation="selected",
+                                                   semester_id=semester_id, include_credits=include_credits))
 
 
 @server.tool(annotations=READ_ONLY)
