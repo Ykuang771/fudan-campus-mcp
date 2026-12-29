@@ -1,4 +1,5 @@
 """Read-only grades, GPA, and curriculum completion from Fudan's undergraduate portal."""
+import asyncio
 import json
 import re
 from contextlib import suppress
@@ -45,6 +46,7 @@ class GpaTermRange(BaseModel):
 
 
 class GpaRank(BaseModel):
+    period: str | None = None
     gpa: float | None = None
     credits: float | None = None
     ranking: int | None = None
@@ -69,6 +71,7 @@ class GradesResult(BaseModel):
     total_credits: float | None = None
     semesters: list[SemesterGrades] | None = None
     official_gpa: GpaRank | None = None
+    rank_comparison: list[GpaRank] | None = None
 
 
 class CurriculumModule(BaseModel):
@@ -163,23 +166,30 @@ def parse_gpa_rank(body: str, student_number: str | None) -> GpaRank | None:
     try:
         data = json.loads(body)
     except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    rows = data.get("data")
+        raise p.changed("教务排名响应无法解析。") from None
+    rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list):
-        return None
+        raise p.changed("教务排名响应缺少排名列表。")
     if not student_number:
         return None
     me = next((row for row in rows if isinstance(row, dict) and _student_code(row) == student_number), None)
     if me is None:
         return None
     ranking_num = _num(me.get("ranking"))
+    page = data.get("_page_")
+    # A page length is not necessarily the size of the cohort.
+    total = len(rows) if page is None else None
+    if isinstance(page, dict):
+        total = page.get("totalRows")
+    if type(total) is not int or total < len(rows):
+        total = None
+    place = (int(ranking_num) if ranking_num and ranking_num.is_integer() and ranking_num > 0
+             and (total is None or ranking_num <= total) else None)
     return GpaRank(
         gpa=_num(me.get("gpa")),
         credits=_num(me.get("credit")),
-        ranking=int(ranking_num) if ranking_num is not None else None,
-        total=len(rows),
+        ranking=place,
+        total=total,
         major=_text(me.get("major")),
         department=_text(me.get("department")),
         grade=_text(str(me.get("grade"))) if me.get("grade") is not None else None,
@@ -347,90 +357,190 @@ async def _load_student_context(context, page, root):
     return base, student_id, _student_code(table), names, ordered_ids
 
 
+def grade_input_error(request: live.GradesQuery) -> str | None:
+    start, end = request.rank_start_semester, request.rank_end_semester
+    bounds = start is not None or end is not None
+    if not request.include_rank and (bounds or request.view != "grades"):
+        return "include_rank=false 与排名视图或 rank_start_semester、rank_end_semester 冲突。"
+    if request.view == "compare" and (bounds or request.semester_id):
+        return "view=compare 自动选取学期，请去掉 semester_id、rank_start_semester 和 rank_end_semester。"
+    if request.view == "rank" and bounds and request.semester_id:
+        return "view=rank 时 semester_id 与 rank_start_semester、rank_end_semester 不能同时使用。"
+    for value in (start, end):
+        if value is None:
+            continue
+        if not value.strip():
+            return "排名学期不能为空白。"
+        if DATE_RE.fullmatch(value.strip()):
+            try:
+                date.fromisoformat(value.strip())
+            except ValueError:
+                return "排名日期不存在，请使用有效的 YYYY-MM-DD 日期。"
+    if start and end and DATE_RE.fullmatch(start.strip()) and DATE_RE.fullmatch(end.strip()):
+        if start.strip() > end.strip():
+            return "rank_start_semester 不能晚于 rank_end_semester。"
+    return None
+
+
+def comparison_periods(terms: list[GpaTermRange], today: date):
+    # Only use the official selector dates, never assume numeric IDs are consecutive.
+    pairs = set()
+    for term in terms:
+        if not term.start_date or not term.end_date:
+            continue
+        try:
+            first = date.fromisoformat(term.start_date)
+            last = date.fromisoformat(term.end_date)
+        except ValueError:
+            continue
+        if first <= last:
+            pairs.add((first, last))
+    active = [pair for pair in pairs if pair[0] <= today <= pair[1]]
+    if len(active) != 1:
+        raise p.SourceError("unsupported", "教务排名页无法唯一确定本学期。可用 view=rank 指定学期或查询累计。")
+    first, last = active[0]
+    previous = [pair for pair in pairs if pair[1] < first]
+    result = []
+    if previous:
+        prev_start, prev_end = max(previous, key=lambda pair: pair[1])
+        if sum(end == prev_end for _, end in previous) != 1:
+            raise p.changed("上学期统计区间不唯一，已停止比较。")
+        result.append(("上学期", prev_start.isoformat(), prev_end.isoformat()))
+    result.append(("本学期", first.isoformat(), last.isoformat()))
+    if previous:
+        result.append(("两学期合并", prev_start.isoformat(), last.isoformat()))
+    result.append(("累计", None, None))
+    return result
+
+
+async def _read_ranks(context, base, referer, student_id, stu_no, names, request):
+    if not stu_no:
+        raise p.changed("教务课表缺少本人学号，无法核对排名。")
+    index = base + GPA_INDEX.format(student_id=student_id)
+    meta = parse_gpa_index(await browser.get_body(context, index, referer))
+    if not meta["grade"] or not meta["department_id"]:
+        raise p.changed("教务排名页缺少年级或院系，无法确认统计范围。")
+    terms = meta["terms"]
+    compare = request.view == "compare"
+    warnings = []
+    if compare:
+        periods = comparison_periods(terms, datetime.now(p.TZ).date())
+        if len(periods) < 4:
+            warnings.append("未找到上学期，略过上学期及合并区间")
+    else:
+        start, end = resolve_rank_dates(terms, names, request.semester_id,
+                                        request.rank_start_semester, request.rank_end_semester)
+        if request.semester_id and start is None and end is None:
+            raise p.SourceError("unsupported", "该学期没有匹配的官方排名区间，未用累计排名替代。")
+        periods = [("指定区间" if start or end else "累计", start, end)]
+
+    async def fetch(params, major):
+        url = f"{base}{GPA_SEARCH}?{urlencode([*params, ('majorAssoc', major)])}"
+        try:
+            raw = await browser.get_body(context, url, index, xhr=True)
+            return parse_gpa_rank(raw, stu_no)
+        except p.SourceError as exc:
+            return exc
+        except (browser.BrowserError, OSError, ValueError):
+            return p.SourceError("request_failed", "教务排名请求失败或超时。")
+
+    ranks = []
+    failure = None
+    for period, start, end in periods:
+        params = [("studentAssoc", student_id), ("grade", meta["grade"]),
+                  ("departmentAssoc", meta["department_id"])]
+        if start:
+            params.append(("startDate", start))
+        if end:
+            params.append(("endDate", end))
+        # Only the two independent scopes overlap. Never fetch multiple periods in parallel.
+        scopes = [("院系", "")]
+        if meta["major_id"]:
+            scopes.append(("专业", meta["major_id"]))
+        results = await asyncio.gather(*(fetch(params, major) for _, major in scopes))
+        valid = []
+        for (scope, _), result in zip(scopes, results):
+            if isinstance(result, p.SourceError):
+                failure = result
+                warnings.append(f"{period}{scope}查询失败（{result.status}）")
+                result = None
+            elif result is None or result.ranking is None:
+                warnings.append(f"{period}{scope}无可核实名次")
+            elif result.total is None:
+                warnings.append(f"{period}{scope}人数不明")
+            valid.append(result)
+        merged = merge_gpa_ranks(valid[0], valid[1] if len(valid) > 1 else None,
+                                 start_date=start, end_date=end,
+                                 terms=terms if request.view == "grades" else None)
+        if merged:
+            merged.period = period
+            ranks.append(merged)
+        if failure:
+            if not ranks:
+                raise failure
+            if period != periods[-1][0]:
+                warnings.append("后续区间未查询")
+            break
+    if not meta["major_id"]:
+        warnings.append("教务排名页未提供专业选项")
+    return ranks, warnings
+
+
 async def read_grades(context, root, request: live.GradesQuery, *, api_only=False) -> GradesResult:
+    if reason := grade_input_error(request):
+        return GradesResult(status="invalid_input", message=reason)
     page = None
     try:
         if not api_only:
             page = await context.new_page()
         base, student_id, stu_no, names, ordered_ids = await _load_student_context(context, page, root)
         referer = base + browser.TIMETABLE_PATH
-        sheet_base = base + GRADE_SHEET.format(student_id=student_id)
-
-        if request.semester_id:
-            body = await browser.get_body(context, f"{sheet_base}?semester={request.semester_id}", referer, xhr=True)
+        semesters = None
+        overall_gpa = overall_credits = None
+        if request.view == "grades":
+            sheet = base + GRADE_SHEET.format(student_id=student_id)
+            sid = request.semester_id or ""
+            body = await browser.get_body(context, f"{sheet}?semester={sid}", referer, xhr=True)
             semesters = parse_grade_sheet(body, names)
+            if sid:
+                semesters = [sem for sem in semesters if sem.semester_id == sid]
+            elif not semesters:
+                for part_id in ordered_ids[:12]:
+                    part = await browser.get_body(context, f"{sheet}?semester={part_id}", referer, xhr=True)
+                    semesters.extend(sem for sem in parse_grade_sheet(part, names) if sem.semester_id == part_id)
+            overall_gpa, overall_credits = weighted_gpa([c for sem in semesters for c in sem.courses])
+
+        ranks, warnings = [], []
+        if request.include_rank:
+            try:
+                ranks, warnings = await _read_ranks(context, base, referer, student_id, stu_no, names, request)
+            except p.SourceError as exc:
+                if not semesters or exc.status == "invalid_input":
+                    raise
+                warnings.append(f"官方排名不可用（{exc.status}），已保留成绩单")
+            except (browser.BrowserError, OSError, ValueError):
+                if not semesters:
+                    raise
+                warnings.append("官方排名查询连接失败，已保留成绩单")
+
+        if request.view == "grades":
+            message = "已查询个人成绩。" if semesters else "教务系统暂无已公布的成绩记录。"
         else:
-            body = await browser.get_body(context, f"{sheet_base}?semester=", referer, xhr=True)
-            semesters = parse_grade_sheet(body, names)
-            if not semesters:
-                collected: list[SemesterGrades] = []
-                for sid in ordered_ids[:12]:
-                    part = await browser.get_body(context, f"{sheet_base}?semester={sid}", referer, xhr=True)
-                    collected.extend(parse_grade_sheet(part, names))
-                semesters = collected
-
-        all_courses = [c for sem in semesters for c in sem.courses]
-        overall_gpa, overall_credits = weighted_gpa(all_courses)
-
-        rank = None
-        if request.include_rank and stu_no:
-            idx_url = base + GPA_INDEX.format(student_id=student_id)
-            idx_meta = None
-            with suppress(p.SourceError, browser.BrowserError, OSError, ValueError):
-                idx_html = await browser.get_body(context, idx_url, referer)
-                idx_meta = parse_gpa_index(idx_html)
-
-            if idx_meta is not None:
-                terms = idx_meta["terms"]
-                start_date, end_date = resolve_rank_dates(
-                    terms, names, request.semester_id,
-                    request.rank_start_semester, request.rank_end_semester,
-                )
-                grade_val = idx_meta["grade"]
-                dept_val = idx_meta["department_id"]
-                major_val = idx_meta["major_id"]
-                rank_range_available = (
-                    not request.semester_id or start_date is not None or end_date is not None
-                )
-                if grade_val and dept_val and rank_range_available:
-                    base_params: list[tuple[str, str]] = [
-                        ("studentAssoc", student_id),
-                        ("grade", grade_val),
-                        ("departmentAssoc", dept_val),
-                    ]
-                    if start_date:
-                        base_params.append(("startDate", start_date))
-                    if end_date:
-                        base_params.append(("endDate", end_date))
-
-                    dept_rank = None
-                    major_rank = None
-                    with suppress(p.SourceError, browser.BrowserError, OSError, ValueError):
-                        dept_url = f"{base}{GPA_SEARCH}?{urlencode(base_params + [('majorAssoc', '')])}"
-                        dept_body = await browser.get_body(context, dept_url, idx_url, xhr=True)
-                        dept_rank = parse_gpa_rank(dept_body, stu_no)
-                    if major_val:
-                        with suppress(p.SourceError, browser.BrowserError, OSError, ValueError):
-                            major_url = f"{base}{GPA_SEARCH}?{urlencode(base_params + [('majorAssoc', major_val)])}"
-                            major_body = await browser.get_body(context, major_url, idx_url, xhr=True)
-                            major_rank = parse_gpa_rank(major_body, stu_no)
-                    rank = merge_gpa_ranks(
-                        dept_rank, major_rank,
-                        start_date=start_date, end_date=end_date, terms=terms,
-                    )
-
-        message = "已查询个人成绩。" if semesters else "教务系统暂无已公布的成绩记录。"
-        if request.include_rank and rank is None:
-            message += "暂未取得可核对归属及统计区间的官方 GPA 或排名。"
+            message = "已查询官方 GPA。" if ranks else "没有可核对的本人排名记录。"
+        if ranks:
+            message += "名次按同年级院系和专业统计，无全校排名。学期内以已公布成绩为准。"
+        if warnings:
+            message += "、".join(warnings) + "。"
         return GradesResult(
-            status="ok" if semesters else "empty",
+            status="ok" if semesters or ranks else "empty",
             message=message,
             fetched_at=datetime.now(p.TZ),
             semester_id=request.semester_id,
             weighted_gpa=overall_gpa,
             total_credits=overall_credits,
             semesters=semesters,
-            official_gpa=rank,
+            official_gpa=ranks[0] if ranks and request.view != "compare" else None,
+            rank_comparison=ranks if request.view == "compare" else None,
         )
     except p.SourceError as error:
         return GradesResult(status=error.status, message=str(error), semester_id=request.semester_id)
@@ -688,6 +798,8 @@ async def read_curriculum(context, root, request: live.CurriculumQuery, *, api_o
 
 
 async def query_grades(request: live.GradesQuery) -> GradesResult:
+    if reason := grade_input_error(request):
+        return GradesResult(status="invalid_input", message=reason)
     async with services.QUERY_LOCK:
         try:
             active = await live.relay(browser.state_dir(), request, GradesResult)

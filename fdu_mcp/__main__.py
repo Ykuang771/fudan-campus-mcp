@@ -126,10 +126,12 @@ async def fudan_jw_grades(
     include_rank: StrictBool = True,
     rank_start_semester: Annotated[str, Field(min_length=1, max_length=40, description="可选官方排名统计起始学期（如 2025-2026学年1学期、学期ID或 YYYY-MM-DD）；留空时若传了 semester_id 则自动匹配该学期。")] | None = None,
     rank_end_semester: Annotated[str, Field(min_length=1, max_length=40, description="可选官方排名统计结束学期（如 2025-2026学年2学期、学期ID或 YYYY-MM-DD）。")] | None = None,
+    view: Literal["grades", "rank", "compare"] = "grades",
 ) -> student_record.GradesResult:
-    """只读查个人本科各学期课程成绩、学分、绩点、加权 GPA，以及官方实时 GPA、院系排名、专业排名与学期区间排名。"""
+    """成绩单默认含官方 GPA。只查排名用 rank，默认累计，可指定学期或区间。compare 无需其他参数，一次比较上学期、本学期、两学期合并和累计。仅有同年级院系与专业名次，无全校排名。"""
     return await student_record.query_grades(live.GradesQuery(
         source="grades",
+        view=view,
         semester_id=semester_id,
         include_rank=include_rank,
         rank_start_semester=rank_start_semester,

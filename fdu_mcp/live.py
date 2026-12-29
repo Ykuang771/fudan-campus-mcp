@@ -193,6 +193,7 @@ class GradesQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     source: Literal["grades"]
+    view: Literal["grades", "rank", "compare"] = "grades"
     semester_id: str | None = Field(default=None, pattern=r"^[0-9]{1,10}$")
     include_rank: bool = True
     rank_start_semester: str | None = Field(default=None, min_length=1, max_length=40)

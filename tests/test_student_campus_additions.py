@@ -1,9 +1,123 @@
+import asyncio
 import json
 import unittest
+from datetime import date, datetime
 from decimal import Decimal
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
-from fdu_mcp import ecard_balance, electricity, student_record
+from fdu_mcp import ecard_balance, electricity, live, student_record
 from fdu_mcp.parsers import SourceError
+
+
+class RankViews(unittest.IsolatedAsyncioTestCase):
+    index = """
+        <input name="grade" value="2025"><input name="departmentAssoc" value="42">
+        <input name="majorAssoc" value="17">
+        <select name="startDate">
+          <option value="2026-09-06">秋</option><option value="2026-03-01">春</option>
+        </select>
+        <select name="endDate">
+          <option value="2026-07-04">春</option><option value="2027-01-09">秋</option>
+        </select>"""
+
+    async def asyncSetUp(self):
+        self.requests = []
+        self.running = self.peak = 0
+        self.fail = self.unmatched = False
+        self.loader = self.enterContext(patch.object(
+            student_record, "_load_student_context",
+            return_value=("https://example.edu", "7", "myself", {"72": "秋", "81": "春"}, ["81", "72"]),
+        ))
+        self.enterContext(patch.object(student_record.browser, "get_body", self.fetch))
+        clock = self.enterContext(patch.object(student_record, "datetime"))
+        clock.now.return_value = datetime(2026, 11, 1)
+
+    async def fetch(self, ctx, url, referer, **kwargs):
+        self.requests.append(url)
+        if "/search-index/" in url:
+            return self.index
+        if "/sheet/" in url:
+            return json.dumps({"semesterId2studentGrades": {
+                "72": [{"courseName": "A", "credits": 2, "gp": 3}],
+                "81": [{"courseName": "B", "credits": 3, "gp": 4}]}})
+        args = parse_qs(urlsplit(url).query, keep_blank_values=True)
+        self.assertEqual(args["departmentAssoc"], ["42"])
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        await asyncio.sleep(0)
+        self.running -= 1
+        major = args["majorAssoc"] == ["17"]
+        if major and self.fail:
+            raise SourceError("request_failed", "timeout")
+        return json.dumps({"_page_": {"totalRows": 4 if major else 12},
+                           "data": [{"code": "other" if self.unmatched else "myself",
+                                     "gpa": 3.5, "credit": 3, "ranking": 1 if major else 3}]})
+
+    async def run_view(self, view, **kwargs):
+        request = live.GradesQuery(source="grades", view=view, **kwargs)
+        return await student_record.read_grades(None, None, request, api_only=True)
+
+    async def test_compare_reuses_index_limits_concurrency_and_skips_sheet(self):
+        result = await self.run_view("compare")
+        self.loader.assert_awaited_once()
+        self.assertEqual((result.status, result.official_gpa, result.semesters), ("ok", None, None))
+        self.assertEqual((len(self.requests), self.peak), (9, 2))
+        self.assertEqual([(g.period, g.start_date, g.end_date) for g in result.rank_comparison], [
+            ("上学期", "2026-03-01", "2026-07-04"), ("本学期", "2026-09-06", "2027-01-09"),
+            ("两学期合并", "2026-03-01", "2027-01-09"), ("累计", None, None)])
+        for i, g in enumerate(result.rank_comparison):
+            self.assertEqual((g.ranking, g.total, g.major_ranking, g.major_total), (3, 12, 1, 4))
+            self.assertIsNone(g.available_terms)
+            for url in self.requests[1+2*i:3+2*i]:
+                args = parse_qs(urlsplit(url).query)
+                self.assertEqual(args.get("startDate", [None])[0], g.start_date)
+                self.assertEqual(args.get("endDate", [None])[0], g.end_date)
+        self.assertNotIn("myself", result.model_dump_json())
+
+    async def test_only_one_period_and_never_substitute_cumulative_for_unknown_id(self):
+        g = (await self.run_view("rank", semester_id="72")).official_gpa
+        self.assertEqual((g.start_date, g.end_date), ("2026-09-06", "2027-01-09"))
+        self.assertEqual(len(self.requests), 3)
+        bad = await self.run_view("rank", semester_id="99")
+        self.assertEqual((bad.status, bad.official_gpa, len(self.requests)), ("unsupported", None, 4))
+
+    async def test_conflicts_and_dates_fail_before_io(self):
+        cases = [("compare", {"semester_id": "72"}), ("compare", {"include_rank": False}),
+                 ("rank", {"semester_id": "72", "rank_start_semester": "81"}),
+                 ("grades", {"include_rank": False, "rank_end_semester": "81"}),
+                 ("rank", {"rank_end_semester": "2026-02-29"}),
+                 ("rank", {"rank_start_semester": "2027-01-01", "rank_end_semester": "2026-06-01"})]
+        for view, kwargs in cases:
+            self.assertEqual((await self.run_view(view, **kwargs)).status, "invalid_input")
+        self.loader.assert_not_awaited()
+
+    async def test_break_and_ambiguous_terms(self):
+        terms = student_record.parse_gpa_index(self.index)["terms"]
+        with self.assertRaises(SourceError):
+            student_record.comparison_periods(terms, date(2026, 8, 1))
+        extra = student_record.GpaTermRange(semester="extra", start_date="2026-09-10", end_date="2027-01-03")
+        with self.assertRaises(SourceError):
+            student_record.comparison_periods([*terms, extra], date(2026, 9, 11))
+        self.assertEqual(len(student_record.comparison_periods(terms, date(2026, 3, 1))), 2)
+
+    async def test_partial_stop_and_identity(self):
+        self.fail = True
+        result = await self.run_view("compare")
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(result.rank_comparison), 1)
+        self.assertIsNone(result.rank_comparison[0].major_ranking)
+        self.assertIn("后续区间未查询", result.message)
+        self.fail, self.unmatched = False, True
+        self.assertEqual((await self.run_view("rank")).status, "empty")
+
+    async def test_grades_keep_correct_term_and_preserve_sheet_on_missing_index(self):
+        self.index = "<html></html>"
+        result = await self.run_view("grades", semester_id="72")
+        self.assertEqual([s.semester_id for s in result.semesters], ["72"])
+        self.assertEqual(result.weighted_gpa, 3)
+        self.assertIn("structure_changed", result.message)
+        self.assertIsNone(result.official_gpa)
 
 
 class StudentRecordTest(unittest.TestCase):
@@ -30,6 +144,7 @@ class StudentRecordTest(unittest.TestCase):
 
     def test_parse_gpa_rank(self):
         body = json.dumps({
+            "_page_": {"totalRows": 12},
             "data": [
                 {"code": "25300000001", "gpa": "3.85", "credit": "42", "ranking": 3, "major": "电子信息", "department": "信息学院", "grade": 2025},
                 {"code": "25300000002", "gpa": "3.60", "credit": "40", "ranking": 12},
@@ -37,7 +152,7 @@ class StudentRecordTest(unittest.TestCase):
         })
         rank = student_record.parse_gpa_rank(body, "25300000001")
         self.assertIsNotNone(rank)
-        self.assertEqual((rank.gpa, rank.ranking, rank.total, rank.major), (3.85, 3, 2, "电子信息"))
+        self.assertEqual((rank.gpa, rank.ranking, rank.total, rank.major), (3.85, 3, 12, "电子信息"))
 
     def test_gpa_rank_requires_an_exact_student_match(self):
         body = json.dumps({"data": [{"code": "student-b", "gpa": 3.85, "ranking": 1}]})
