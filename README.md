@@ -19,6 +19,14 @@
 
 本分支由 [Ykuang771](https://github.com/Ykuang771) 基于 [Lucasuiii 的原项目](https://github.com/Lucasuiii/fudan-campus-mcp) 维护，保留 MIT 许可证和原作者署名。服务器同时承担网络出口和校园 MCP。MCP 按需查询学校服务，不需要为提速运行后台轮询，也不需要单独的数据库服务。本文档不包含私人连接参数。
 
+### 0.2.58 · 2026-12-30
+
+培养方案默认返回各模块的学分要求与完成情况，省略重复表格。只看整体进度用 `view="summary"`，直接读取学校的方案整体行。模块可能嵌套，查不到唯一总计时不会累加。学分差额不能单独判定毕业资格。
+
+`view="ongoing"` 只提取明确标为“在读”的课程，按课程代码和名称去重。培养方案与当学期课表统计范围不同。需要具体修读记录时使用 `view="detail"`，明细只保留课程相关列，剔除个人资料表、备注和原始 JSON。各视图复用原有查询。
+
+回退点为 `v0.2.57`。
+
 ### 0.2.57 · 2026-12-30
 
 自动取消的分钟检查先用标准库核对私有目录、会话文件时间和本地任务记录。没有到期查询时，主检查不再导入浏览器、HTTP 客户端或网页解析库。目录权限检查与 MCP 共用同一个实现。
@@ -485,7 +493,7 @@ DDL 查询遇到日历明确提示登录失效或限流时，不再向每门课�
 | `fudan_jw_lessons` | `keyword`, `semester_id`, `page`, `size`, `refresh`（可选） | 只读 | 本科全校开课查询（教学班 ID、教师、学分、限选/已选人数、考核方式、授课语言等） |
 | `fudan_jw_syllabus` | `lesson_id`, `refresh`（可选） | 只读 | 读取指定教学班的教学大纲与考核方式 |
 | `fudan_jw_grades` | `view`（grades/summary/rank/compare）, `course_keyword`, `semester_id`, `include_rank`, `rank_start_semester`, `rank_end_semester` | 只读 | 本科各学期课程成绩、学分、绩点、加权 GPA，以及官方实时 GPA、院系排名、专业排名与学期区间排名 |
-| `fudan_jw_curriculum` | 无 | 只读 | 个人本科培养方案完成情况（各模块应修/已修/尚需学分及修读明细） |
+| `fudan_jw_curriculum` | `view`（modules/summary/ongoing/detail） | 只读 | 模块进度、整体学分、在读课程或修读明细 |
 | `fudan_jw_notices` | `keyword`, `since`, `limit`, `pages`（最多 5 页）, `refresh`（可选） | 只读 | 教务处公开通知列表（**无需登录**），返回标题、日期与原文链接 |
 | `fudan_school_notices` | `source`（可选）, `keyword`, `limit`, `refresh`（可选） | 只读 | 免登录查全校 42 个部门与院系官网通知（含未来信息创新学院、研究生院、总务处等）；留空返回全部支持来源 |
 | `fudan_school_notice_detail` | `url` | 只读 | 读取教务处及全校 42 个部门/院系官网通知正文、发布日期与附件链接（部分教务处正文必要时复用 UIS） |

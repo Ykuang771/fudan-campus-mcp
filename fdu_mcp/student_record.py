@@ -94,12 +94,19 @@ class CurriculumModule(BaseModel):
     remaining_credits: float | None = None
 
 
+class OngoingCourse(BaseModel):
+    code: str
+    title: str
+    credits: float | None = None
+
+
 class CurriculumResult(BaseModel):
     status: p.Status
     message: str
     source: str = "复旦教务 · 培养方案完成情况"
     fetched_at: datetime | None = None
     modules: list[CurriculumModule] | None = None
+    ongoing: list[OngoingCourse] | None = None
     text: str | None = None
 
 
@@ -607,7 +614,8 @@ async def read_grades(context, root, request: live.GradesQuery, *, api_only=Fals
 
 
 def _extract_tables(html: str, *, row_limit: int | None = 200) -> list[tuple[str | None, list[str], list[list[str]]]]:
-    soup = BeautifulSoup(html, "html.parser")
+    from bs4 import SoupStrainer
+    soup = BeautifulSoup(html, "html.parser", parse_only=SoupStrainer("table"))
     tables = []
     for table in soup.find_all("table"):
         raw_rows = []
@@ -618,17 +626,12 @@ def _extract_tables(html: str, *, row_limit: int | None = 200) -> list[tuple[str
                 if th_row_idx is None and tr.find("th"):
                     th_row_idx = len(raw_rows)
                 raw_rows.append(cells)
-        if len(raw_rows) < 2:
+        if not raw_rows:
             continue
         header_idx = th_row_idx if th_row_idx is not None else 0
         header = raw_rows[header_idx]
         body_rows = [r for i, r in enumerate(raw_rows) if i != header_idx][:row_limit]
-        caption_el = table.find("caption")
-        caption = _text(caption_el.get_text(" ", strip=True)) if caption_el else None
-        if not caption:
-            prev = table.find_previous(["h1", "h2", "h3", "h4", "legend"])
-            caption = _text(prev.get_text(" ", strip=True)) if prev else None
-        tables.append((caption, header, body_rows))
+        tables.append((None, header, body_rows))
     return tables
 
 
@@ -654,21 +657,64 @@ def program_credits(html: str) -> dict[tuple[str, str], float]:
 
 
 def _tables_to_text(tables, max_chars: int = 9000) -> str:
-    blocks = []
-    for caption, header, rows in tables:
-        lines = []
-        if caption:
-            lines.append(f"【{caption}】")
-        lines.append(" | ".join(header))
+    # The same response includes a personal information table and arbitrary remarks.
+    # Only return the teaching columns from a recognized plan, never page captions.
+    wanted = ("代码", "名称", "是否必修", "学分", "完成学分", "成绩", "是否通过", "在读状态")
+    lines = []
+    for _, header, rows in tables:
+        if not all(header.count(key) == 1 for key in ("代码", "名称", "学分", "完成学分")):
+            continue
+        columns = [header.index(key) for key in wanted if header.count(key) == 1]
+        lines.append(" | ".join(header[i] for i in columns))
         for row in rows:
-            lines.append(" | ".join(row))
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)[:max_chars]
+            if len(row) == len(header) and row[header.index("代码")]:
+                lines.append(" | ".join(row[i] for i in columns))
+            elif 3 <= len(row) < len(header) and _num(row[1]) is not None:
+                lines.append(f"【{row[0]}】")
+    return "\n".join(lines)[:max_chars]
+
+
+def ongoing_courses(body: str) -> CurriculumResult:
+    matched = False
+    courses = {}
+    incomplete = False
+    for _, header, rows in _extract_tables(body, row_limit=None):
+        labels = ("代码", "名称", "学分", "在读状态")
+        if "完成学分" not in header or not all(header.count(key) == 1 for key in labels):
+            continue
+        matched = True
+        code, name, credit, status = (header.index(key) for key in labels)
+        for row in rows:
+            if len(row) != len(header) or row[status] != "在读":
+                continue
+            if not row[code] or not row[name]:
+                incomplete = True
+                continue
+            key = (row[code], row[name])
+            value = _num(row[credit])
+            if key not in courses:
+                courses[key] = OngoingCourse(code=key[0], title=key[1], credits=value)
+            elif courses[key].credits != value:
+                courses[key].credits = None
+            if courses[key].credits is None:
+                incomplete = True
+    if not matched:
+        raise p.changed("培养方案未能识别在读状态列，无法核实在读课程。")
+    if not courses and incomplete:
+        raise p.changed("在读课程缺少代码或名称。")
+    message = "已按培养方案在读标记汇总，按课程代码和名称去重，范围可能与本学期课表不同。"
+    if incomplete:
+        message += "部分课程缺少代码或名称，或学分无法核实。"
+    return CurriculumResult(status="ok" if courses else "empty", message=message,
+                            fetched_at=datetime.now(p.TZ), ongoing=list(courses.values()))
 
 
 def _modules_from_tables(tables) -> list[CurriculumModule]:
     out: list[CurriculumModule] = []
     for _, header, rows in tables:
+        if any(re.search(r"学号|姓名|身份证|证件号|电话号码", col) for col in header):
+            continue
+
         def find_col(pattern):
             for i, col in enumerate(header):
                 if re.search(pattern, col):
@@ -762,35 +808,39 @@ def _modules_from_json(data) -> list[CurriculumModule]:
     return out
 
 
-def _flatten_json(data, max_lines: int = 350, max_chars: int = 9000) -> str:
-    lines: list[str] = []
-
-    def walk(val, prefix: str, depth: int):
-        if len(lines) >= max_lines or depth > 8:
-            return
-        if isinstance(val, list):
-            for i, item in enumerate(val[:120]):
-                walk(item, f"{prefix}[{i}]", depth + 1)
-        elif isinstance(val, dict):
-            for k, v in val.items():
-                walk(v, f"{prefix}.{k}" if prefix else str(k), depth + 1)
-        elif val is not None and val != "":
-            lines.append(f"{prefix}: {str(val)[:100]}")
-
-    walk(data, "", 0)
-    return "\n".join(lines)[:max_chars]
-
-
-def parse_curriculum_payload(body: str) -> tuple[list[CurriculumModule], str]:
-    with suppress(ValueError):
+def parse_curriculum_payload(body: str, *, with_detail=True) -> tuple[list[CurriculumModule], str]:
+    text = ""
+    try:
         data = json.loads(body)
-        if isinstance(data, (dict, list)):
-            modules = _modules_from_json(data)
-            return modules, _flatten_json(data)
-    tables = _extract_tables(body)
-    if tables:
-        return _modules_from_tables(tables), _tables_to_text(tables)
-    return [], ""
+    except ValueError:
+        data = None
+    if isinstance(data, (dict, list)):
+        modules = _modules_from_json(data)
+    else:
+        tables = _extract_tables(body, row_limit=None)
+        modules = _modules_from_tables(tables)
+        if with_detail:
+            text = _tables_to_text(tables)
+    if with_detail and not text:
+        text = "\n".join(m.name for m in modules)
+    return modules, text
+
+
+def curriculum_result(view, modules, text):
+    message = "已读取培养方案模块。模块可能重叠，请勿直接相加。"
+    if view == "summary":
+        overall = [m for m in modules if "方案整体修读情况" in m.name or m.name.strip() == "培养方案总计"]
+        if len(overall) != 1:
+            raise p.SourceError("unsupported", "未找到唯一的方案整体汇总行，请用 modules 查询各模块。")
+        modules = overall
+        message = "仅列学校方案整体行。学分差额未扣除在读课程，毕业资格以学校审核为准。"
+    if not modules and not text:
+        message = "教务系统未返回培养方案明细。"
+    if view == "detail" and len(text) >= 9000:
+        message += "明细文本达到长度上限，内容可能不完整。"
+    return CurriculumResult(status="ok" if modules or text else "empty", message=message,
+                            fetched_at=datetime.now(p.TZ), modules=modules,
+                            text=text if view == "detail" else None)
 
 
 async def read_curriculum(context, root, request: live.CurriculumQuery, *, api_only=False) -> CurriculumResult:
@@ -799,19 +849,19 @@ async def read_curriculum(context, root, request: live.CurriculumQuery, *, api_o
         if not api_only:
             page = await context.new_page()
         base, student_id, _, _, _ = await _load_student_context(context, page, root)
+        detail = request.view == "detail"
         referer = base + browser.TIMETABLE_PATH
         try:
             body = await browser.get_body(context, f"{base}{PROGRAM_PAGE}/new-info/{student_id}", referer)
         except p.SourceError as error:
-            if error.status == "login_required":
+            if error.status == "login_required" or request.view == "ongoing":
                 raise
         else:
-            modules, text = parse_curriculum_payload(body)
-            if modules and text:
-                return CurriculumResult(
-                    status="ok", message="已读取培养方案完成情况。",
-                    fetched_at=datetime.now(p.TZ), modules=modules, text=text,
-                )
+            if request.view == "ongoing":
+                return ongoing_courses(body)
+            modules, text = parse_curriculum_payload(body, with_detail=detail)
+            if modules:
+                return curriculum_result(request.view, modules, text)
         if api_only:
             raise services.BrowserNeeded()
 
@@ -825,12 +875,9 @@ async def read_curriculum(context, root, request: live.CurriculumQuery, *, api_o
                 if error.status == "login_required":
                     raise
                 continue
-            modules, text = parse_curriculum_payload(body)
+            modules, text = parse_curriculum_payload(body, with_detail=detail)
             if len(modules) > 1:
-                return CurriculumResult(
-                    status="ok", message="已读取培养方案完成情况。",
-                    fetched_at=datetime.now(p.TZ), modules=modules, text=text,
-                )
+                return curriculum_result(request.view, modules, text)
             if modules or text:
                 fallback = (modules, text)
 
@@ -838,27 +885,14 @@ async def read_curriculum(context, root, request: live.CurriculumQuery, *, api_o
         for _ in range(20):
             html = await page.content()
             if "<table" in html.lower() and "学分" in html:
-                tables = _extract_tables(html)
-                if tables:
-                    modules = _modules_from_tables(tables)
-                    text = _tables_to_text(tables)
-                    if not modules and fallback and fallback[0]:
+                modules, text = parse_curriculum_payload(html, with_detail=detail)
+                if modules or text:
+                    if not modules and fallback:
                         modules = fallback[0]
-                    return CurriculumResult(
-                        status="ok", message="已读取培养方案完成情况。",
-                        fetched_at=datetime.now(p.TZ), modules=modules, text=text,
-                    )
+                    return curriculum_result(request.view, modules, text)
             await page.wait_for_timeout(400)
 
-        if fallback:
-            modules, text = fallback
-            return CurriculumResult(
-                status="ok" if (modules or text) else "empty",
-                message="已读取培养方案汇总信息。" if (modules or text) else "教务系统未返回培养方案明细。",
-                fetched_at=datetime.now(p.TZ), modules=modules, text=text,
-            )
-        return CurriculumResult(status="empty", message="教务系统未返回培养方案完成情况（可能尚未开放）。",
-                                fetched_at=datetime.now(p.TZ), modules=[], text="")
+        return curriculum_result(request.view, *(fallback or ([], "")))
     except p.SourceError as error:
         return CurriculumResult(status=error.status, message=str(error))
     except (browser.BrowserError, OSError, ValueError):

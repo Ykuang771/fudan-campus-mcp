@@ -311,6 +311,61 @@ class StudentRecordTest(unittest.TestCase):
                          ("2+X+Y方案整体修读情况", 123.0, 50.0, 73.0))
 
 
+class CurriculumViews(unittest.IsolatedAsyncioTestCase):
+    intro = """<h2>姓名 EXAMPLE</h2>
+    <table><tr><th>学号</th><th>姓名</th></tr><tr><td>123123123</td><td>EXAMPLE</td></tr></table>
+    <table><caption>EXAMPLE</caption>
+    <tr><th>序号</th><th>代码</th><th>名称</th><th>是否必修</th><th>学分</th>
+        <th>完成学分</th><th>成绩</th><th>是否通过</th><th>在读状态</th><th>备注</th></tr>
+    <tr><td colspan="4">方案整体修读情况</td><td>100</td><td>40</td><td></td><td>否</td><td></td><td></td></tr>
+    <tr><td colspan="4">子模块</td><td>15</td><td>5</td><td></td><td>否</td><td></td><td></td></tr>"""
+    row = """<tr><td>1</td><td>AA</td><td>示例课</td><td>是</td><td>4</td><td>0</td>
+    <td>--</td><td>否</td><td>在读</td><td>EXAMPLE</td></tr>"""
+
+    async def query(self, view, html=None):
+        body = html or self.intro + self.row * 2 + self.row.replace("在读", "").replace("AA", "BB") + "</table>"
+        with (patch.object(student_record, "_load_student_context", return_value=("https://example.edu", 7, None, {}, [])),
+              patch.object(student_record.browser, "get_body", return_value=body) as get):
+            result = await student_record.read_curriculum(
+                None, None, live.CurriculumQuery(source="curriculum", view=view), api_only=True)
+        get.assert_awaited_once()
+        self.assertNotIn("EXAMPLE", result.model_dump_json())
+        self.assertNotIn("123123123", result.model_dump_json())
+        return result
+
+    async def test_default_and_detail_do_not_publish_profile_or_remarks(self):
+        plain = await self.query("modules")
+        self.assertEqual(len(plain.modules), 2)
+        self.assertIsNone(plain.text)
+        detail = await self.query("detail")
+        self.assertIn("示例课", detail.text)
+        self.assertNotIn("备注", detail.text)
+        self.assertEqual(detail.modules, plain.modules)
+        raw = json.dumps({"nameZh": "通识", "requiredCredits": 10, "passedCredits": 5,
+                          "student": {"code": "123123123", "name": "EXAMPLE"}})
+        self.assertEqual((await self.query("detail", raw)).text, "通识")
+
+    async def test_summary_does_not_sum_nested_modules(self):
+        result = await self.query("summary")
+        self.assertEqual([row.remaining_credits for row in result.modules], [60])
+        self.assertIsNone(result.text)
+        for label in ["全校课程", "方案整体修读情况"]:
+            html = self.intro.replace("方案整体修读情况", label).replace("子模块", label) + "</table>"
+            self.assertEqual((await self.query("summary", html)).status, "unsupported")
+
+    async def test_ongoing_is_explicit_and_deduplicated(self):
+        result = await self.query("ongoing")
+        self.assertEqual([(row.code, row.credits) for row in result.ongoing], [("AA", 4)])
+        self.assertIsNone(result.modules)
+        self.assertIsNone(result.text)
+        empty = await self.query("ongoing", self.intro + "</table>")
+        self.assertEqual(empty.status, "empty")
+        bad = await self.query("ongoing", self.intro.replace("在读状态", "其他") + "</table>")
+        self.assertEqual(bad.status, "structure_changed")
+        conflict = await self.query("ongoing", self.intro + self.row + self.row.replace(">4<", ">1<") + "</table>")
+        self.assertIsNone(conflict.ongoing[0].credits)
+
+
 class ElectricityAndCardBalanceTest(unittest.TestCase):
     def test_parse_zlapp_info_and_recharges(self):
         info = electricity.parse_zlapp_info(json.dumps({

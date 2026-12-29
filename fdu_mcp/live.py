@@ -212,6 +212,7 @@ class CurriculumQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     source: Literal["curriculum"]
+    view: Literal["modules", "summary", "ongoing", "detail"] = "modules"
 
 
 class ElectricityQuery(BaseModel):

@@ -142,9 +142,11 @@ async def fudan_jw_grades(
 
 
 @server.tool(annotations=READ_ONLY)
-async def fudan_jw_curriculum() -> student_record.CurriculumResult:
-    """只读查本人本科培养方案完成情况（各模块要求学分、已获学分、在修学分、尚需学分及明细文本）。"""
-    return await student_record.query_curriculum(live.CurriculumQuery(source="curriculum"))
+async def fudan_jw_curriculum(
+    view: Literal["modules", "summary", "ongoing", "detail"] = "modules",
+) -> student_record.CurriculumResult:
+    """查培养方案。summary 看方案整体学分进度，modules 查各模块，ongoing 只列学校标为在读的课程，detail 附修读明细。模块可能重叠，不能相加推算毕业资格。"""
+    return await student_record.query_curriculum(live.CurriculumQuery(source="curriculum", view=view))
 
 
 @server.tool(annotations=READ_ONLY)
