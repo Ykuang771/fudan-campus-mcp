@@ -251,6 +251,7 @@ class CampusMCP(FastMCP):
             cached = await asyncio.to_thread(public_cache.count, browser.state_dir())
         detail = None
         if days:
+            from . import auto_cancel
             detail = {"available_mib": runtime.available_mib(), "low_memory": runtime.low(),
                       "shared_entries": cached, "days": days, "max_events": performance.MAX_EVENTS,
                       **performance.service_memory(),
@@ -260,9 +261,12 @@ class CampusMCP(FastMCP):
             for filename in (performance.JOURNAL, public_cache.DATABASE):
                 with suppress(OSError):
                     detail[filename] = (browser.state_dir() / filename).stat().st_size
+            with suppress(OSError, sqlite3.Error, ValueError):
+                if guard := await asyncio.to_thread(auto_cancel.diagnostics, browser.state_dir()):
+                    detail["auto_cancel"] = guard
         if health_status == "partial":
             detail = {**(detail or {}), "task_counts": "任务库暂时无法读取，任务数量未知。"}
-        return Health(status=health_status, version="0.2.46", diagnostics=detail, rss_kib=rss, task_counts=counts,
+        return Health(status=health_status, version="0.2.47", diagnostics=detail, rss_kib=rss, task_counts=counts,
                       browser_active=bool(browser._idle_pool and browser._idle_pool.context),
                       pending=max(0,len(self._pending)-1), cached=cached,
                       recent={k:v for k,v in history.items() if k in self._catalog}, probe=info)

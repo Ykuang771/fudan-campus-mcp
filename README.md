@@ -19,6 +19,13 @@
 
 本分支由 [Ykuang771](https://github.com/Ykuang771) 基于 [Lucasuiii 的原项目](https://github.com/Lucasuiii/fudan-campus-mcp) 维护，保留 MIT 许可证和原作者署名。服务器同时承担网络出口和校园 MCP。MCP 按需查询学校服务，不需要为提速运行后台轮询，也不需要单独的数据库服务。本文档不包含私人连接参数。
 
+### 0.2.47 · 2026-12-29
+
+新增可选的[预约自动取消](deploy/auto-cancel.md)。在 VPS 启用后，检查学校「我的预约」中本人通过各渠道预订的体育场馆和图书馆普通座位。临近最晚撤销时间前 2 分钟复查，学校仍明确显示未签到且可撤销才提交。在路上、到场但未扫码或学校同步延迟都可能被视作未签到。
+
+- 场馆按时段单独判断，图书馆按座位预约规则计算。读不到状态、已签到、超过截止时间、整单撤销可能影响其他时段时均不提交。提交结果不确定时不重发。
+- 保留 44 个工具。可用 `fudan_system_status(days=1)` 查看最近检查和撤销结果。定时器独立于抢场，安装代码本身不会启用自动撤销。停用定时器后可回退至 [v0.2.46](https://github.com/Ykuang771/fudan-campus-mcp/tree/v0.2.46)，已撤销的预约不能通过回滚恢复。
+
 ### 0.2.46 · 2026-12-28
 
 感谢 [@9990422](https://github.com/9990422) 提交 [PR #2](https://github.com/Ykuang771/fudan-campus-mcp/pull/2) 与 [PR #3](https://github.com/Ykuang771/fudan-campus-mcp/pull/3)，总工具数增至 44 项：

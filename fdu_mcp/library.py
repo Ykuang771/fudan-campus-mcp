@@ -29,6 +29,8 @@ LIST_PATH = "/reserve/index/list"
 DATE_PATH = "/api/Seat/date"
 SEAT_PATH = "/api/Seat/seat"
 MY_SEAT_PATH = "/api/Member/seat"
+RULES_PATH = "/api/index/booking_rules"
+CANCEL_PATH = "/api/Space/cancel"
 AREA_CACHE_TTL = 60
 AREA_CACHE_LIMIT = 16
 PRECHECK_SECONDS = 2.0
@@ -268,7 +270,7 @@ def save_token(root: Path, token: str):
             temporary.unlink(missing_ok=True)
 
 
-async def read_api(client, token: str, path: str, payload):
+async def _api_response(client, token: str, path: str, payload):
     authorization = "bearer" + token
     with performance.measure():
         response = await client.post(
@@ -290,6 +292,18 @@ async def read_api(client, token: str, path: str, payload):
     code = str(result["code"])
     if code in {"401", "10001"}:
         raise login_required()
+    return result
+
+
+async def cancel_seat(client, token: str, order_id: str) -> bool:
+    """Same id and success code as the H5 seat record's cancel action. Never retry."""
+    result = await _api_response(client, token, CANCEL_PATH, {"id": order_id})
+    return str(result["code"]) == "1"
+
+
+async def read_api(client, token: str, path: str, payload):
+    result = await _api_response(client, token, path, payload)
+    code = str(result["code"])
     if code != ("0" if path == LIST_PATH else "1"):
         raise SourceError("request_failed", "图书馆座位系统未接受查询。")
     if "data" not in result:

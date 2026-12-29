@@ -1,0 +1,19 @@
+[Unit]
+Description=Check unsigned Fudan venue bookings and library seats
+After=network-online.target
+ConditionPathExists=/opt/fudan-course-mcp/fdu_mcp/auto_cancel.py
+
+[Service]
+Type=oneshot
+User=fdu-mcp
+WorkingDirectory=/opt/fudan-course-mcp
+ExecCondition=/bin/sh -c 'test "$$(/usr/bin/systemctl show -p ActiveState --value fudan-grab.service)" = inactive'
+ExecStart=/opt/fudan-course-mcp/.venv/bin/python -B -m fdu_mcp.auto_cancel --apply --renew
+UMask=0077
+TimeoutStartSec=275
+Nice=15
+CPUQuota=80%
+MemoryMax=460M
+TasksMax=160
+PrivateTmp=yes
+ProtectSystem=full

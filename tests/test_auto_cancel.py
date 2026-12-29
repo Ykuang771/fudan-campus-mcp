@@ -1,0 +1,270 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from fdu_mcp import auto_cancel as guard, library, venue
+
+RULE = {"seat": "开馆后90分钟内签到。5、如需取消预约，需在超过预约开始时间30分钟前，具体操作：我的中心。"}
+START = datetime(2026, 12, 29, 14, 0, tzinfo=guard.TZ)
+
+
+def seat(**changes):
+    return dict({"id": "321", "name": "012", "space": 12, "nameMerge": "阅览室",
+                 "beginTime": "2026-12-29 14:00:00", "endTime": "2026-12-29 21:59:59",
+                 "day": "12-29", "start": "14:00", "status": "1", "statusName": "待签到",
+                 "cancel": 1, "oksign": "1", "cancelTime": "", "signInTime": None,
+                 "timelist": [{"statusName": "预约"}]}, **changes)
+
+
+def booking(**changes):
+    verdict = {"allowed": True, "status": 3, "status_name": "已预约", "limit_min": None, "forced_all": False}
+    periods = [{"detail_id": 600+i, "date": "2026-12-29", "start_time": f"{14+i}:00:00",
+                "end_time": f"{15+i}:00:00", "can_cancel": 1, "sign_status": 0,
+                "cancel_verdict": verdict.copy()} for i in range(2)]
+    return dict({"id": 321, "status": 3, "is_creater": True, "status_name": "已预约", "is_group": 0,
+                 "sign_status": 0, "is_cancel": 1, "is_all_cancel": 0, "cancel_verdict": verdict,
+                 "appointment_time": {"has_more": 0, "period_count": 2,
+                                      "groups": [{"dates": [{"periods": periods}]}]}}, **changes)
+
+
+def first(row):
+    return row["appointment_time"]["groups"][0]["dates"][0]["periods"][0]
+
+
+class Rules(unittest.TestCase):
+    def test_library_uses_cancel_rule_not_grace(self):
+        minutes = guard.seat_minutes(RULE)
+        self.assertEqual(minutes, 30)
+        t, = guard.seat_targets([seat()], minutes)
+        self.assertEqual(t.due, START+timedelta(minutes=28))
+        self.assertFalse(t.in_window(t.due-timedelta(seconds=1)))
+        self.assertTrue(t.in_window(t.due))
+        self.assertTrue(t.in_window(t.deadline-timedelta(seconds=1)))
+        self.assertFalse(t.in_window(t.deadline))
+        for bad in ({}, {"seat": "开始前30分钟"}, {"seat": RULE["seat"]*2}, {"seat": "90分钟签到"}):
+            with self.assertRaises(ValueError):
+                guard.seat_minutes(bad)
+
+    def test_seat_time_seconds_and_year_from_order(self):
+        t, = guard.seat_targets([seat(beginTime="2026-12-29 14:00:32")], 30)
+        self.assertEqual(t.due.second, 32)
+        self.assertEqual(t.start.year, 2026)
+
+    def test_signed_seat_and_ambiguity(self):
+        for data in [dict(status=3), dict(statusName="已签到"), dict(signInTime="14:01"),
+                     dict(cancelTime="14:02"), dict(cancel="0"), dict(oksign=0),
+                     dict(beginTime="bad"), dict(day="12-27"), dict(id=True),
+                     dict(timelist=[{"statusName": "签到"}]), dict(statusName=None)]:
+            with self.subTest(data=data):
+                self.assertFalse(list(guard.seat_targets([seat(**data)], 30)))
+        r = seat()
+        del r["signInTime"]
+        self.assertFalse(list(guard.seat_targets([r], 30)))
+
+    def test_sport_period_limits(self):
+        r = booking()
+        first(r)["cancel_verdict"]["limit_min"] = "15"
+        a, b = guard.venue_targets([r])
+        self.assertEqual(a.due, START-timedelta(minutes=17))
+        self.assertEqual(b.due, START+timedelta(minutes=58))
+        self.assertFalse(a.in_window(a.deadline))
+        r["cancel_verdict"]["limit_min"] = 30
+        self.assertEqual([t.detail for t in guard.venue_targets([r])], [601])
+
+    def test_sport_requires_owner_signs_and_no_forced_batch(self):
+        for data in [dict(is_creater=False), dict(is_group=1), dict(status=2), dict(sign_status=2),
+                     dict(sign_status=None), dict(is_all_cancel=1), dict(is_cancel="0")]:
+            with self.subTest(data=data):
+                self.assertFalse(list(guard.venue_targets([booking(**data)])))
+        for field, value in [("sign_status", 1), ("sign_status", None), ("can_cancel", "0"),
+                             ("allowed", "0"), ("forced_all", True), ("limit_min", "bad"),
+                             ("status_name", "已签到"), ("start_time", "45:30")]:
+            r = booking()
+            p = first(r)
+            (p if field in p else p["cancel_verdict"])[field] = value
+            self.assertEqual([t.detail for t in guard.venue_targets([r])], [601])
+
+    def test_grab_exclusion_and_wake(self):
+        for h, m, skip in [(6, 53, False), (6, 54, True), (7, 2, True), (7, 7, False)]:
+            self.assertEqual(guard.protected(START.replace(hour=h, minute=m)), skip)
+        self.assertEqual(guard.next_scan("venue", START.replace(minute=27), START.replace(minute=32)),
+                         START.replace(minute=28).timestamp())
+
+
+class Execution(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = sqlite3.connect(self.root / guard.DB)
+        self.addCleanup(self.db.close)
+        guard.setup(self.db, START)
+        self.target, = guard.seat_targets([seat()], 30)
+        self.at = self.target.due
+        self.submit = AsyncMock(return_value=True)
+
+    async def invoke(self, read, **kwargs):
+        return await guard.process(read, self.submit, self.db, lambda: True, clock=lambda: self.at, **kwargs)
+
+    async def test_preview_never_claims_or_writes(self):
+        await guard.process(AsyncMock(return_value=[self.target]), self.submit, None,
+                            lambda: True, clock=lambda: self.at)
+        self.submit.assert_not_awaited()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM attempts").fetchone(), (0,))
+
+    async def test_second_read_sign_change_missing_and_ambiguous(self):
+        for rows in ([], [self.target]*2, list(guard.seat_targets([seat(name="014")], 30))):
+            await self.invoke(AsyncMock(side_effect=[[self.target], rows]))
+        self.submit.assert_not_awaited()
+
+    async def test_session_change_and_expired_recheck(self):
+        await guard.process(AsyncMock(return_value=[self.target]), self.submit, self.db,
+                            lambda: False, clock=lambda: self.at)
+        async def slow():
+            self.at += timedelta(minutes=1)
+            return [self.target]
+        await self.invoke(slow)
+        self.submit.assert_not_awaited()
+
+    async def test_wait_for_seconds(self):
+        self.target, = guard.seat_targets([seat(beginTime="2026-12-29 14:00:34")], 30)
+        async def advance(seconds):
+            self.assertEqual(seconds, 34)
+            self.at += timedelta(seconds=seconds)
+        read = AsyncMock(return_value=[self.target])
+        await self.invoke(read, sleep=advance)
+        self.assertEqual(read.await_count, 2)
+        self.submit.assert_awaited_once_with(self.target)
+
+    async def test_lost_reply_not_retried_across_restart(self):
+        self.submit.side_effect = TimeoutError()
+        read = AsyncMock(return_value=[self.target])
+        self.assertEqual((await self.invoke(read))[0], "unknown")
+        with sqlite3.connect(self.root / guard.DB) as second:
+            await guard.process(read, self.submit, second, lambda: True, clock=lambda: self.at)
+            self.assertEqual(second.execute("SELECT outcome FROM attempts").fetchone(), ("unknown",))
+        second.close()
+        self.submit.assert_awaited_once()
+
+    async def test_page_two_and_incomplete_list(self):
+        read = AsyncMock(side_effect=[{"data": [{"id": p}], "page": p, "total": 2} for p in (1, 2)])
+        self.assertEqual(len(await guard.records(read)), 2)
+        read = AsyncMock(side_effect=[{"data": [{"id": 1}], "page": p, "total": 2} for p in (1, 2)])
+        with self.assertRaises(ValueError):
+            await guard.records(read)
+
+    async def test_send_one_venue_detail_never_whole_order(self):
+        seen = []
+        class Page:
+            async def evaluate(self, script, arg):
+                if isinstance(arg, str):
+                    return [200, json.dumps({"e": "OK", "d": {"data": [booking()], "page": 1, "total": 1}})]
+                seen.append(arg)
+                return [200, '{"e":"OK"}']
+        @asynccontextmanager
+        async def lightweight(*args, **kwargs):
+            yield Page()
+        with patch.object(venue, "lightweight", lightweight):
+            async with guard.school(self.root, "venue") as (read, submit):
+                await guard.process(read, submit, self.db, lambda: True, clock=lambda: START-guard.LEAD)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], venue.APPOINTMENT_CANCEL_PATH)
+        self.assertEqual(seen[0][1], {"appointment_id": "321", "appointment_detail_id": "[600]"})
+
+    async def test_library_consent_and_wire_fields(self):
+        calls = []
+        def handle(request):
+            path = request.url.path
+            calls.append(path)
+            if path == library.CANCEL_PATH:
+                self.assertEqual(json.loads(request.content), {"id": "321", "authorization": "bearerfixture"})
+                return httpx.Response(200, json={"code": 1})
+            data = RULE if path == library.RULES_PATH else {"data": [seat()], "current_page": 1, "total": 1}
+            return httpx.Response(200, json={"code": 1, "data": data})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        with patch.object(library, "load_token", return_value="fixture"), \
+             patch.object(library.http_session, "direct_client", return_value=client):
+            async with guard.school(self.root, "library") as (read, submit):
+                result = await guard.process(read, submit, self.db, lambda: True, clock=lambda: self.at)
+        self.assertEqual(result[0], "cancelled")
+        self.assertEqual(calls, [library.MY_SEAT_PATH, library.RULES_PATH, library.RULES_PATH,
+                                 library.MY_SEAT_PATH, library.CANCEL_PATH])
+
+    async def test_login_failure_pauses_until_session_replacement(self):
+        @asynccontextmanager
+        async def session(*args):
+            yield AsyncMock(return_value=[]), self.submit
+        with patch.object(guard, "school", side_effect=session) as mocked:
+            self.assertEqual(await guard.scan(self.root, "library", self.db), "login_required")
+            self.assertIsNone(await guard.scan(self.root, "library", self.db))
+            mocked.assert_not_called()
+            self.assertIsNone(guard.diagnostics(self.root)["library"]["next_check"])
+            (self.root / guard.SESSIONS["library"]).touch()
+            self.assertEqual(await guard.scan(self.root, "library", self.db), "ok")
+            mocked.assert_called_once()
+
+    async def test_failed_renewal_stays_paused_across_restart(self):
+        token = self.root / guard.SESSIONS["library"]
+        token.write_text("fixture")
+        with self.db:
+            self.db.execute("INSERT INTO checks VALUES('library',1,'login_required',NULL,0,?)",
+                            (guard.stamp(token),))
+        from fdu_mcp import browser, runtime
+        with patch.object(browser, "state_dir", return_value=self.root), \
+             patch.object(runtime, "available_mib", return_value=520), \
+             patch.object(guard, "now", return_value=START), \
+             patch.object(guard, "renew_read_only", new=AsyncMock(side_effect=TimeoutError())) as renew:
+            self.assertEqual(await guard.renew_once(self.root, "library", self.db), "renewal_failed")
+            with closing_connection(self.root) as db:
+                self.assertIsNone(await guard.scan(self.root, "library", db))
+                await guard.renew_once(self.root, "library", db)
+            renew.assert_awaited_once()
+            self.assertEqual(guard.diagnostics(self.root)["library"]["status"], "renewal_failed")
+
+    async def test_renew_once_rechecks_after_real_session_replacement(self):
+        from fdu_mcp import browser, runtime
+        token = self.root / guard.SESSIONS["library"]
+        token.write_text("fixture")
+        with self.db:
+            self.db.execute("INSERT INTO checks VALUES('library',1,'login_required',NULL,0,?)",
+                            (guard.stamp(token),))
+        async def renew(*unused):
+            import os
+            os.utime(token, (12345, 12345))
+            return True
+        with patch.object(browser, "state_dir", return_value=self.root), \
+             patch.object(runtime, "available_mib", return_value=500), \
+             patch.object(guard, "now", return_value=START), \
+             patch.object(guard, "renew_read_only", side_effect=renew) as once, \
+             patch.object(guard, "scan", new=AsyncMock(return_value="ok")) as scan:
+            self.assertEqual(await guard.renew_once(self.root, "library", self.db), "ok")
+            scan.assert_awaited_once()
+            token.unlink()
+            self.assertEqual(await guard.renew_once(self.root, "library", self.db), "login_required")
+            once.assert_awaited_once()
+
+    async def test_busy_or_low_memory_never_opens_browser(self):
+        from fdu_mcp import browser, runtime
+        token = self.root / guard.SESSIONS["venue"]
+        token.touch()
+        with self.db:
+            self.db.execute("INSERT INTO checks VALUES('venue',1,'session_required',NULL,0,?)",
+                            (guard.stamp(token),))
+        with patch.object(browser, "state_dir", return_value=self.root), \
+             patch.object(runtime, "available_mib", return_value=220), \
+             patch.object(guard, "renew_read_only") as renew:
+            self.assertEqual(await guard.renew_once(self.root, "venue", self.db), "deferred")
+            renew.assert_not_called()
+            self.assertEqual(guard.diagnostics(self.root)["venue"]["status"], "deferred")
+
+
+def closing_connection(root):
+    from contextlib import closing
+    return closing(sqlite3.connect(root / guard.DB))
