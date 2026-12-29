@@ -123,15 +123,17 @@ async def fudan_school_notice_detail(
 @server.tool(annotations=READ_ONLY)
 async def fudan_jw_grades(
     semester_id: Semester | None = None,
-    include_rank: StrictBool = True,
+    include_rank: StrictBool | None = None,
     rank_start_semester: Annotated[str, Field(min_length=1, max_length=40, description="可选官方排名统计起始学期（如 2025-2026学年1学期、学期ID或 YYYY-MM-DD）；留空时若传了 semester_id 则自动匹配该学期。")] | None = None,
     rank_end_semester: Annotated[str, Field(min_length=1, max_length=40, description="可选官方排名统计结束学期（如 2025-2026学年2学期、学期ID或 YYYY-MM-DD）。")] | None = None,
-    view: Literal["grades", "rank", "compare"] = "grades",
+    view: Literal["grades", "summary", "rank", "compare"] = "grades",
+    course_keyword: ForumKeyword | None = None,
 ) -> student_record.GradesResult:
-    """成绩单默认含官方 GPA。只查排名用 rank，默认累计，可指定学期或区间。compare 无需其他参数，一次比较上学期、本学期、两学期合并和累计。仅有同年级院系与专业名次，无全校排名。"""
+    """成绩单默认含官方 GPA。按课名或代码查成绩用 course_keyword。summary 看各学期加权绩点和学分，默认省略排名。rank 查累计或指定区间排名。compare 无需其他参数，一次比较上学期、本学期、两学期合并和累计。仅有同年级院系和专业名次。"""
     return await student_record.query_grades(live.GradesQuery(
         source="grades",
         view=view,
+        course_keyword=course_keyword,
         semester_id=semester_id,
         include_rank=include_rank,
         rank_start_semester=rank_start_semester,

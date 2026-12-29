@@ -119,8 +119,53 @@ class RankViews(unittest.IsolatedAsyncioTestCase):
         self.assertIn("structure_changed", result.message)
         self.assertIsNone(result.official_gpa)
 
+    async def test_summary_avoids_rank_and_does_not_return_courses(self):
+        result = await self.run_view("summary")
+        self.assertEqual(len(self.requests), 1)
+        self.assertIsNone(result.semesters)
+        self.assertIsNone(result.official_gpa)
+        self.assertEqual([r.gpa_credits for r in result.summary], [3, 2])
+        self.assertEqual(result.total_credits, 5)
+        self.assertTrue(all(r.passed_credits is None for r in result.summary))
+        self.assertIsNotNone((await self.run_view("summary", include_rank=True)).official_gpa)
+
+    async def test_filtered_empty_makes_one_request_and_skips_unrelated_rank(self):
+        result = await self.run_view("grades", course_keyword="no-match")
+        self.assertEqual((result.status, len(self.requests)), ("empty", 1))
+        result = await self.run_view("grades", course_keyword=" a ")
+        self.assertEqual((result.total_credits, len(self.requests)), (2, 2))
+        self.assertIsNone(result.official_gpa)
+        self.assertEqual(result.semesters[0].semester_id, "72")
+
+    async def test_invalid_views_are_local(self):
+        for kwargs in [dict(course_keyword=" "), dict(course_keyword="A", include_rank=True),
+                       dict(course_keyword="A", view="compare"), dict(view="summary", rank_end_semester="81")]:
+            result = await self.run_view(kwargs.pop("view", "grades"), **kwargs)
+            self.assertEqual(result.status, "invalid_input")
+        self.loader.assert_not_called()
+
 
 class StudentRecordTest(unittest.TestCase):
+    def test_summary_historical_label_grade_points_and_published_only(self):
+        body = json.dumps({"semesters": [{"id": 12, "nameZh": "往年春季"}],
+            "semesterId2studentGrades": {"12": [
+                {"courseName": "案例", "gp": 4, "credits": 2, "passed": True, "published": True,
+                 "courseCode": "CS 01", "lessonCode": "class.1"},
+                {"courseName": "通识", "gaGrade": "P", "credits": 1, "passed": True},
+                {"courseName": "重修", "gp": 0, "credits": 2, "passed": False},
+                {"courseName": "待发布", "gp": 3, "credits": 3, "published": False},
+            ]}})
+        t, = student_record.parse_grade_sheet(body, {})
+        summary = student_record.term_summary(t)
+        self.assertEqual(summary.semester_name, "往年春季")
+        self.assertEqual((summary.course_count, summary.gpa, summary.gpa_credits, summary.passed_credits),
+                         (3, 2, 4, 3))
+        self.assertNotIn("待发布", t.model_dump_json())
+        self.assertNotIn("passed", t.model_dump_json())
+        for keyword in ["CS01", "class.1", "案 例"]:
+            t, = student_record.parse_grade_sheet(body, {}, course_keyword=keyword)
+            self.assertEqual(t.credits, 2)
+
     def test_parse_grade_sheet_and_weighted_gpa(self):
         payload = json.dumps({
             "semesterId2studentGrades": {

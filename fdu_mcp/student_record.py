@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import browser, live, parsers as p, services
 
@@ -29,6 +29,7 @@ class CourseGrade(BaseModel):
     gp: float | None = None
     course_type: str | None = None
     semester: str | None = None
+    passed: bool | None = Field(default=None, exclude=True)
 
 
 class SemesterGrades(BaseModel):
@@ -37,6 +38,16 @@ class SemesterGrades(BaseModel):
     gpa: float | None = None
     credits: float = 0.0
     courses: list[CourseGrade]
+
+
+class TermSummary(BaseModel):
+    semester_id: str
+    semester_name: str
+    course_count: int
+    credits: float
+    gpa: float | None = None
+    gpa_credits: float
+    passed_credits: float | None = None
 
 
 class GpaTermRange(BaseModel):
@@ -70,6 +81,7 @@ class GradesResult(BaseModel):
     weighted_gpa: float | None = None
     total_credits: float | None = None
     semesters: list[SemesterGrades] | None = None
+    summary: list[TermSummary] | None = None
     official_gpa: GpaRank | None = None
     rank_comparison: list[GpaRank] | None = None
 
@@ -120,7 +132,8 @@ def weighted_gpa(courses: list[CourseGrade]) -> tuple[float | None, float]:
     return gpa, total_credits
 
 
-def parse_grade_sheet(body: str, semester_names: dict[str, str]) -> list[SemesterGrades]:
+def parse_grade_sheet(body: str, semester_names: dict[str, str], *,
+                      course_keyword: str | None = None) -> list[SemesterGrades]:
     try:
         data = json.loads(body)
     except ValueError:
@@ -128,17 +141,32 @@ def parse_grade_sheet(body: str, semester_names: dict[str, str]) -> list[Semeste
     if not isinstance(data, dict) or not isinstance(data.get("semesterId2studentGrades"), dict):
         raise p.changed("教务系统成绩响应缺少 semesterId2studentGrades 字段。")
 
+    # The sheet can include terms older than those in the timetable selector.
+    names = dict(semester_names)
+    if isinstance(data.get("semesters"), list):
+        for entry in data["semesters"]:
+            if not isinstance(entry, dict):
+                continue
+            sid = str(entry.get("id", ""))
+            label = _text(entry.get("nameZh")) or _text(entry.get("name"))
+            if sid.isascii() and sid.isdigit() and label:
+                names[sid] = label
+    keyword = "".join(course_keyword.split()).casefold() if course_keyword else ""
     semesters: list[SemesterGrades] = []
     for sid, rows in data["semesterId2studentGrades"].items():
         sid_str = str(sid)
-        sem_name = semester_names.get(sid_str) or f"学期 {sid_str}"
+        sem_name = names.get(sid_str) or f"学期 {sid_str}"
         courses: list[CourseGrade] = []
         if isinstance(rows, list):
             for row in rows:
-                if not isinstance(row, dict):
+                if not isinstance(row, dict) or ("published" in row and row["published"] is not True):
                     continue
                 course = _text(row.get("courseName")) or _text(row.get("courseNameEn"))
                 if not course:
+                    continue
+                if keyword and not any(keyword in "".join(val.split()).casefold() for val in (
+                    course, _text(row.get("courseNameEn")), _text(row.get("courseCode")),
+                    _text(row.get("lessonCode"))) if val):
                     continue
                 raw_grade = row.get("gaGrade")
                 grade = _text(str(raw_grade)) if raw_grade is not None else None
@@ -151,6 +179,7 @@ def parse_grade_sheet(body: str, semester_names: dict[str, str]) -> list[Semeste
                 courses.append(CourseGrade(
                     course=course, code=code, credits=credits, grade=grade or "未出",
                     gp=gp, course_type=ctype, semester=sem_name,
+                    passed=row.get("passed") if type(row.get("passed")) is bool else None,
                 ))
         if courses:
             sem_gpa, sem_credits = weighted_gpa(courses)
@@ -160,6 +189,16 @@ def parse_grade_sheet(body: str, semester_names: dict[str, str]) -> list[Semeste
             ))
     semesters.sort(key=lambda item: int(item.semester_id) if item.semester_id.isdigit() else 0, reverse=True)
     return semesters
+
+
+def term_summary(term: SemesterGrades) -> TermSummary:
+    graded = sum(c.credits for c in term.courses if c.gp is not None and c.credits and c.credits > 0)
+    passed = None
+    if all(c.passed is not None and c.credits is not None for c in term.courses):
+        passed = round(sum(c.credits for c in term.courses if c.passed), 2)
+    return TermSummary(semester_id=term.semester_id, semester_name=term.semester_name,
+                       course_count=len(term.courses), credits=term.credits, gpa=term.gpa,
+                       gpa_credits=round(graded, 2), passed_credits=passed)
 
 
 def parse_gpa_rank(body: str, student_number: str | None) -> GpaRank | None:
@@ -360,7 +399,14 @@ async def _load_student_context(context, page, root):
 def grade_input_error(request: live.GradesQuery) -> str | None:
     start, end = request.rank_start_semester, request.rank_end_semester
     bounds = start is not None or end is not None
-    if not request.include_rank and (bounds or request.view != "grades"):
+    if request.course_keyword is not None:
+        if not request.course_keyword.strip():
+            return "course_keyword 不能为空白。"
+        if request.view != "grades" or request.wants_rank or bounds:
+            return "course_keyword 仅筛选成绩明细，请去掉排名参数并使用 view=grades。"
+    if request.view == "summary" and bounds and request.include_rank is None:
+        return "summary 默认不查排名。按排名区间同时查询时请指定 include_rank=true。"
+    if not request.wants_rank and (bounds or request.view in {"rank", "compare"}):
         return "include_rank=false 与排名视图或 rank_start_semester、rank_end_semester 冲突。"
     if request.view == "compare" and (bounds or request.semester_id):
         return "view=compare 自动选取学期，请去掉 semester_id、rank_start_semester 和 rank_end_semester。"
@@ -497,21 +543,21 @@ async def read_grades(context, root, request: live.GradesQuery, *, api_only=Fals
         referer = base + browser.TIMETABLE_PATH
         semesters = None
         overall_gpa = overall_credits = None
-        if request.view == "grades":
+        if request.view in {"grades", "summary"}:
             sheet = base + GRADE_SHEET.format(student_id=student_id)
             sid = request.semester_id or ""
             body = await browser.get_body(context, f"{sheet}?semester={sid}", referer, xhr=True)
-            semesters = parse_grade_sheet(body, names)
+            semesters = parse_grade_sheet(body, names, course_keyword=request.course_keyword)
             if sid:
                 semesters = [sem for sem in semesters if sem.semester_id == sid]
-            elif not semesters:
+            elif not semesters and not request.course_keyword and not json.loads(body)["semesterId2studentGrades"]:
                 for part_id in ordered_ids[:12]:
                     part = await browser.get_body(context, f"{sheet}?semester={part_id}", referer, xhr=True)
                     semesters.extend(sem for sem in parse_grade_sheet(part, names) if sem.semester_id == part_id)
             overall_gpa, overall_credits = weighted_gpa([c for sem in semesters for c in sem.courses])
 
         ranks, warnings = [], []
-        if request.include_rank:
+        if request.wants_rank:
             try:
                 ranks, warnings = await _read_ranks(context, base, referer, student_id, stu_no, names, request)
             except p.SourceError as exc:
@@ -523,7 +569,12 @@ async def read_grades(context, root, request: live.GradesQuery, *, api_only=Fals
                     raise
                 warnings.append("官方排名查询连接失败，已保留成绩单")
 
-        if request.view == "grades":
+        if request.course_keyword:
+            message = "只统计匹配的已公布成绩，不代表全部课程。" if semesters else "已公布成绩中未匹配到课程。"
+        elif request.view == "summary":
+            message = ("按已公布课程汇总。加权绩点只计有绩点的正学分课程，通过学分按课程记录统计，"
+                       "不扣除重复修读，未提供通过标志或学分时不汇总通过学分。") if semesters else "暂无已公布成绩。"
+        elif request.view == "grades":
             message = "已查询个人成绩。" if semesters else "教务系统暂无已公布的成绩记录。"
         else:
             message = "已查询官方 GPA。" if ranks else "没有可核对的本人排名记录。"
@@ -538,7 +589,8 @@ async def read_grades(context, root, request: live.GradesQuery, *, api_only=Fals
             semester_id=request.semester_id,
             weighted_gpa=overall_gpa,
             total_credits=overall_credits,
-            semesters=semesters,
+            semesters=semesters if request.view == "grades" else None,
+            summary=[term_summary(t) for t in semesters] if request.view == "summary" else None,
             official_gpa=ranks[0] if ranks and request.view != "compare" else None,
             rank_comparison=ranks if request.view == "compare" else None,
         )

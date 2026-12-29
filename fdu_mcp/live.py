@@ -194,11 +194,18 @@ class GradesQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     source: Literal["grades"]
-    view: Literal["grades", "rank", "compare"] = "grades"
+    view: Literal["grades", "summary", "rank", "compare"] = "grades"
+    course_keyword: str | None = Field(default=None, min_length=1, max_length=100)
     semester_id: str | None = Field(default=None, pattern=r"^[0-9]{1,10}$")
-    include_rank: bool = True
+    include_rank: bool | None = None
     rank_start_semester: str | None = Field(default=None, min_length=1, max_length=40)
     rank_end_semester: str | None = Field(default=None, min_length=1, max_length=40)
+
+    @property
+    def wants_rank(self) -> bool:
+        return self.include_rank if self.include_rank is not None else (
+            self.course_keyword is None and self.view != "summary"
+        )
 
 
 class CurriculumQuery(BaseModel):
