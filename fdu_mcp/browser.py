@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import sys
 import time
 from urllib.parse import urljoin, urlsplit
@@ -28,7 +27,7 @@ from bs4 import BeautifulSoup
 from playwright.async_api import Error as BrowserError, async_playwright
 
 from . import credentials, runtime
-from .paths import state_dir
+from .paths import private_dir, state_dir
 from .parsers import SourceError
 
 JWGL = "https://fdjwgl.fudan.edu.cn"
@@ -43,16 +42,6 @@ WIN_COOKIE_SNAPSHOT = "win-session-cookies.dpapi"
 class ProfileBusy(SourceError):
     def __init__(self):
         super().__init__("request_failed", "专用浏览器正在登录或处理另一项查询，请稍后再试。")
-
-
-def private_dir(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    metadata = path.lstat()
-    if not stat.S_ISDIR(metadata.st_mode) or path.is_symlink():
-        raise SourceError("request_failed", "会话目录须由当前运行用户独占，权限须为 0700。")
-    if sys.platform != "win32":
-        if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
-            raise SourceError("request_failed", "会话目录须由当前运行用户独占，权限须为 0700。")
 
 
 @contextmanager

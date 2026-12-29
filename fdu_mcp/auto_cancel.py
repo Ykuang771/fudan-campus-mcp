@@ -529,8 +529,8 @@ async def renew_once(root, source, db):
 
 
 async def run(apply, renew=False):
-    from . import browser
-    root = browser.state_dir()
+    from . import paths
+    root = paths.state_dir()
     if protected(now()):
         print("grab_window")
         return 0
@@ -546,7 +546,7 @@ async def run(apply, renew=False):
     if not apply:
         return await check(None)
     os.umask(0o077)
-    browser.private_dir(root)
+    paths.private_dir(root)
     with closing(sqlite3.connect(root / DB, timeout=1)) as db:
         setup(db, now())
         return await check(db)

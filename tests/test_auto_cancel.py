@@ -1,5 +1,8 @@
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -10,6 +13,55 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from fdu_mcp import auto_cancel as guard, library, venue
+
+
+class IdleTickTest(unittest.TestCase):
+    def test_idle_cli_does_not_import_browser_or_touch_the_network(self):
+        script = """
+import asyncio, json, os, sqlite3, sys
+from datetime import datetime
+from pathlib import Path
+from contextlib import closing
+from fdu_mcp import auto_cancel as guard, paths
+root = Path(sys.argv[1])
+paths.state_dir = lambda: root
+paths.private_dir(root)
+at = datetime(2026, 12, 29, 12, 23, tzinfo=guard.TZ)
+guard.now = lambda: at
+with closing(sqlite3.connect(root / guard.DB)) as db, db:
+    guard.setup(db, at)
+    for source in guard.SESSIONS:
+        db.execute("INSERT INTO checks VALUES (?, ?, 'ok', 0, ?, 0)",
+                   (source, int(at.timestamp()), int(at.timestamp()) + 180))
+def unexpected(*args, **kwargs):
+    raise AssertionError("unexpected network access")
+guard.school = guard.renew_once = unexpected
+status = asyncio.run(guard.run(True, True))
+assert status == 0
+assert all(row["status"] == "ok" for row in guard.diagnostics(root).values())
+assert not {"fdu_mcp.browser", "fdu_mcp.parsers", "playwright", "httpx"} & set(sys.modules)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable, "-B", "-c", script, folder], check=True,
+                           cwd=Path(__file__).resolve().parents[1], timeout=15)
+
+    @unittest.skipIf(os.name == "nt", "Unix profile ownership")
+    def test_idle_profile_rejects_open_permissions_and_symlinks(self):
+        from fdu_mcp import browser, paths
+        from fdu_mcp.parsers import SourceError
+        self.assertIs(browser.private_dir, paths.private_dir)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "profile"
+            paths.private_dir(root)
+            root.chmod(0o750)
+            with self.assertRaises(SourceError):
+                paths.private_dir(root)
+            root.chmod(0o700)
+            link = Path(tmp) / "alias"
+            link.symlink_to(root, target_is_directory=True)
+            with self.assertRaises(SourceError):
+                browser.private_dir(link)
+
 
 RULE = {"seat": "开馆后90分钟内签到。5、如需取消预约，需在超过预约开始时间30分钟前，具体操作：我的中心。"}
 START = datetime(2026, 12, 29, 14, 0, tzinfo=guard.TZ)
