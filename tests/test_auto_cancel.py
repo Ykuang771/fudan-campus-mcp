@@ -96,6 +96,12 @@ class Rules(unittest.TestCase):
             self.assertEqual(guard.protected(START.replace(hour=h, minute=m)), skip)
         self.assertEqual(guard.next_scan("venue", START.replace(minute=27), START.replace(minute=32)),
                          START.replace(minute=28).timestamp())
+        self.assertEqual(guard.next_scan("venue", START.replace(minute=28), START.replace(minute=43)),
+                         START.replace(minute=42).timestamp())
+        self.assertEqual(guard.next_scan("venue", START, START.replace(minute=6)),
+                         START.replace(minute=6).timestamp())
+        self.assertEqual(guard.next_scan("library", START, START.replace(minute=15)),
+                         START.replace(minute=5).timestamp())
 
 
 class Execution(unittest.IsolatedAsyncioTestCase):
@@ -249,6 +255,21 @@ class Execution(unittest.IsolatedAsyncioTestCase):
             token.unlink()
             self.assertEqual(await guard.renew_once(self.root, "library", self.db), "login_required")
             once.assert_awaited_once()
+
+    async def test_second_expiry_after_success_is_deferred_not_lost(self):
+        token = self.root / guard.SESSIONS["venue"]
+        token.touch()
+        with self.db:
+            self.db.execute("INSERT INTO checks VALUES('venue',1,'session_required',NULL,0,?)",
+                            (guard.stamp(token),))
+            self.db.execute("INSERT INTO renewals VALUES('venue',?)", (int(START.timestamp())-180,))
+        with patch.object(guard, "now", return_value=START), patch.object(guard, "renew_read_only") as renew:
+            await guard.renew_once(self.root, "venue", self.db)
+            state = guard.diagnostics(self.root)["venue"]
+            self.assertEqual(state["status"], "deferred")
+            self.assertEqual(state["next_check"], (START+timedelta(minutes=7)).isoformat())
+            self.assertIsNone(await guard.scan(self.root, "venue", self.db))
+            renew.assert_not_called()
 
     async def test_busy_or_low_memory_never_opens_browser(self):
         from fdu_mcp import browser, runtime

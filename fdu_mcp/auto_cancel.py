@@ -273,7 +273,7 @@ async def process(read, submit, db, unchanged, *, clock=now, sleep=asyncio.sleep
     pending = [t for t in candidates if t.deadline > current]
     if len({t.key for t in pending}) != len(pending):
         raise ValueError("repeated cancellation target")
-    wake = current + timedelta(minutes=5)
+    wake = current + timedelta(minutes=15)
     if db is None:
         return "preview", len(pending), wake
     status = "ok"
@@ -313,9 +313,12 @@ async def process(read, submit, db, unchanged, *, clock=now, sleep=asyncio.sleep
 
 
 def next_scan(source, at, wake):
-    # Also check common quarter-hour starts, even for last-minute external bookings.
+    # Give a cold venue session one minute of headroom before the two-minute target.
     if source == "venue":
-        wake = min(wake, at+timedelta(minutes=(12-at.minute) % 15 + 1))
+        advance = 1 if at.minute % 15 == 12 else (11-at.minute) % 15 + 1
+        wake = min(wake, at+timedelta(minutes=advance))
+    else:
+        wake = min(wake, at+timedelta(minutes=5))
     return int(wake.timestamp()) // 60 * 60
 
 
@@ -386,14 +389,21 @@ async def renew_once(root, source, db):
         return "login_required"  # A cleared session is never permission to sign back in.
     at = now()
     previous = db.execute("SELECT started FROM renewals WHERE source=?", (source,)).fetchone()
-    if previous and at.timestamp()-previous[0] < 1800:
+    interval = 600 if source == "venue" else 1800
+    if previous and at.timestamp()-previous[0] < interval:
+        # This is a NEW expiry after a successful check. A failed renewal has a
+        # durable paused state and cannot reach this branch through scan().
+        with db:
+            db.execute("""UPDATE checks SET state='deferred', next=? WHERE source=? AND stamp=?
+                          AND state IN ('login_required','session_required')""",
+                       (previous[0]+interval, source, version))
         return "session_required"
     try:
         with browser.profile_lock() as locked:
             if locked != root or stamp(path) != version:
                 return "changed"
             if (protected(at) or protected(at+timedelta(minutes=3))
-                    or (runtime.available_mib() or 0) < 320):
+                    or (runtime.available_mib() or 0) < 450):
                 raise browser.ProfileBusy()
             with db:
                 # Only one process may consume a failure. A crash leaves this paused.
